@@ -164,7 +164,11 @@ itself from this repo.
    prints a block to paste on the node (an `ansible` user with sudo and CT
    100's key); Register records the node's config in the git-ignored runtime
    inventory and its facts; Health Check compares what the node shows against
-   that config. NVIDIA nodes are then configured with `inference.yml`. See
+   that config. NVIDIA nodes are then configured with `inference.yml`. A node
+   that is a VM on this Proxmox host also gets Configure a VM: it records the
+   VMID and sets the VM up (today the QEMU guest agent). It never restarts the
+   VM; when the VM needs a full shutdown and start from Proxmox it says so, and
+   running it again afterwards is the check. See
    [docs](docs/README.md#inference-nodes).
 
    ```bash
@@ -172,6 +176,7 @@ itself from this repo.
    node-config nonint register q02b 192.168.6.82 nvidia 4
    node-config nonint health q02b
    ansible-playbook inference.yml --limit q02b
+   node-config nonint configure-vm q02b 202       # a VM node: its VMID on this host
    ```
 
 7. (Optional) Give a person a login. Pulls their public keys from
