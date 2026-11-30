@@ -210,7 +210,7 @@ inventory is loaded as a directory, so that file merges with the committed
 | Membership-registry identity | `scn-config`, [Cluster Settings](#cluster-settings) |
 | `proxmox_node_name` | `bootstrap.sh` (from the host's `hostname`); corrected in `scn-config`, [Cluster Settings](#cluster-settings) |
 | `caddy_tls_mode` | `scn-config`, Set TLS ([Cluster TLS mode](#cluster-tls-mode)) |
-| Inference nodes (address, GPU vendor and count, serving config) | `node-config`, Register ([Inference nodes](#inference-nodes)) |
+| Inference nodes (address, GPU vendor and count, serving config, VMID for a VM node) | `node-config`, Register and Configure a VM ([Inference nodes](#inference-nodes)) |
 
 What stays committed is what every cluster shares: the `10.1.1.0/24` net, the
 `10.1.1.{ctid}` addressing convention, and each service's create specs and
