@@ -80,8 +80,8 @@ What it does, in order (each phase prints a numbered banner):
    Ansible Vault on CT 100. See [Secrets & trust model](#secrets--trust-model).
    The role's privileges are one list in the script, set on every run, so a
    rerun brings an older host's role up to date without minting a new token.
-   The list includes the guest agent privilege `node-vm.yml` pings with
-   (`VM.GuestAgent.Audit` on PVE 9, `VM.Monitor` before).
+   The list includes `VM.GuestAgent.Audit`, which `node-vm.yml` pings the
+   guest agent with. It is a Proxmox VE 9 name, so bootstrap fails on 8.x.
 11. **Record the Proxmox node name** — capture the host's `hostname` into CT 100's
    runtime inventory (`proxmox_node_name`, via `set-node.yml`) so `provision.yml`
    targets the right node. Nothing about the node is committed.

@@ -140,8 +140,8 @@
       delegate_to: localhost
       become: false
 
-    # Needs the agent privilege bootstrap.sh grants (VM.GuestAgent.Audit on
-    # PVE 9, VM.Monitor before). The module has no ping, so
+    # Needs VM.GuestAgent.Audit, which bootstrap.sh grants. The module has no
+    # ping, so
     # this is the API call itself. A VM not yet cycled answers with an error,
     # which is a report here, not a failure.
     - name: Ping the guest agent
