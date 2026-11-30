@@ -17,13 +17,18 @@
 #   node-config nonint set-power-limit q02a 150     # watts per card on an Intel Max
 #                                                   #   node, 150 or more; applied by
 #                                                   #   the next inference.yml run
+#   node-config nonint configure-vm q02a 201        # record the node's VMID on this
+#                                                   #   Proxmox host, then configure the
+#                                                   #   VM (guest agent); VMID optional
+#                                                   #   once recorded. Never restarts it
 #   node-config nonint remove q02b                  # drop the node's config; its facts
 #                                                   #   history stays
 #
 # An inference node is any machine with GPUs that Ansible reaches over SSH as
 # the `ansible` user: bare metal, or a VM with passed-through cards, treated the
-# same. Its entry in the runtime inventory is its config, and node-config is the
-# only thing that writes it. The facts record is the evidence of what the node
+# same except that a VM on this cluster's Proxmox host records its VMID and gets
+# its VM configured too (node-vm.yml). Its entry in the runtime inventory is
+# its config, and node-config is the only thing that writes it. The facts record is the evidence of what the node
 # was running against that config. See docs/decisions/0014-node-config.md.
 #
 # Runs on the control node, in place from git like scn-config. This is the
@@ -53,6 +58,7 @@ usage: node-config
        node-config nonint collect-facts [node...]
        node-config nonint health [node...]
        node-config nonint set-power-limit <name> <watts>
+       node-config nonint configure-vm <name> [vmid]
        node-config nonint remove <name>
 EOF
   exit 64
@@ -62,11 +68,12 @@ EOF
 # Parallel arrays, one entry per registered node, sorted by name. The facts
 # columns come from the node's latest.json and are "" when it has none yet.
 N_NAME=() N_HOST=() N_VENDOR=() N_COUNT=() N_SEEN=() N_PCI=() N_DRIVER=() N_HEALTH=()
+N_VMID=() N_POWER=()
 
 # The merged inventory and the facts records in one python3 call: Ansible
 # guarantees python on the control node, and jq is not there before site.yml.
 load_nodes() {
-  local json err name host vendor count seen pci driver health
+  local json err name host vendor count seen pci driver health vmid power
   err="$(mktemp)"
   if ! json="$(ansible-inventory --list 2>"$err")"; then
     cat "$err" >&2; rm -f "$err"
@@ -74,9 +81,11 @@ load_nodes() {
   fi
   rm -f "$err"
   N_NAME=() N_HOST=() N_VENDOR=() N_COUNT=() N_SEEN=() N_PCI=() N_DRIVER=() N_HEALTH=()
-  while IFS=$'\t' read -r name host vendor count seen pci driver health; do
+  N_VMID=() N_POWER=()
+  while IFS=$'\t' read -r name host vendor count seen pci driver health vmid power; do
     N_NAME+=("$name") N_HOST+=("$host") N_VENDOR+=("$vendor") N_COUNT+=("$count")
     N_SEEN+=("$seen") N_PCI+=("$pci") N_DRIVER+=("$driver") N_HEALTH+=("$health")
+    N_VMID+=("$vmid") N_POWER+=("$power")
   done < <(FACTS_DIR="$FACTS_DIR" python3 -c '
 import json, os, sys
 inv = json.load(sys.stdin)
@@ -110,7 +119,8 @@ for name in sorted(members("inference_nodes")):
     except (OSError, ValueError):
         pass
     row = [name, hv.get("ansible_host", ""), hv.get("gpu_vendor", ""),
-           str(hv.get("gpu_count", "")), seen, pci, driver, health]
+           str(hv.get("gpu_count", "")), seen, pci, driver, health,
+           str(hv.get("vmid", "")), str(hv.get("xpu_power_limit", ""))]
     print("\t".join(v or "-" for v in row))
 ' <<<"$json")
   return 0
@@ -126,11 +136,12 @@ node_index() {  # node_index <name> — its index in N_*, or fail
 
 nodes_table() {
   local i
-  printf '  %-9s %-15s %-6s %-4s %-3s %-6s %-6s %s\n' Node Address Vendor GPUs PCI Driver Health "Facts from"
-  printf '  %-9s %-15s %-6s %-4s %-3s %-6s %-6s %s\n' ---- ------- ------ ---- --- ------ ------ ----------
+  printf '  %-9s %-15s %-6s %-4s %-3s %-6s %-6s %-5s %s\n' Node Address Vendor GPUs PCI Driver Health VMID "Facts from"
+  printf '  %-9s %-15s %-6s %-4s %-3s %-6s %-6s %-5s %s\n' ---- ------- ------ ---- --- ------ ------ ---- ----------
   for i in "${!N_NAME[@]}"; do
-    printf '  %-9s %-15s %-6s %-4s %-3s %-6s %-6s %s\n' "${N_NAME[$i]}" "${N_HOST[$i]}" \
-      "${N_VENDOR[$i]}" "${N_COUNT[$i]}" "${N_PCI[$i]}" "${N_DRIVER[$i]}" "${N_HEALTH[$i]}" "${N_SEEN[$i]}"
+    printf '  %-9s %-15s %-6s %-4s %-3s %-6s %-6s %-5s %s\n' "${N_NAME[$i]}" "${N_HOST[$i]}" \
+      "${N_VENDOR[$i]}" "${N_COUNT[$i]}" "${N_PCI[$i]}" "${N_DRIVER[$i]}" "${N_HEALTH[$i]}" \
+      "${N_VMID[$i]}" "${N_SEEN[$i]}"
   done
   return 0
 }
@@ -139,6 +150,8 @@ nodes_table() {
 valid_name()   { [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]]; }
 valid_vendor() { [[ " $VENDORS " == *" $1 "* ]]; }
 valid_count()  { [[ "$1" =~ ^[0-9]+$ ]]; }
+valid_vmid()   { [[ "$1" =~ ^[1-9][0-9]+$ ]] && [ "$1" -ge 100 ]; }
+valid_watts()  { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 150 ]; }
 
 # --- Prepare -------------------------------------------------------------------
 # The one step on a new node before Ansible can reach it. Printed with the key
@@ -234,12 +247,30 @@ nonint_set_power_limit() {
   [ $# -eq 2 ] || die "usage: node-config nonint set-power-limit <name> <watts>"
   local i
   valid_name "$1" || die "$1: a node name is lowercase letters, digits and hyphens"
-  [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -ge 150 ] || die "$2: the power limit is whole watts, 150 or more"
+  valid_watts "$2" || die "$2: the power limit is whole watts, 150 or more"
   load_nodes
   i="$(node_index "$1")" || die "$1 is not registered"
   [ "${N_VENDOR[$i]}" = intel ] || die "$1 is ${N_VENDOR[$i]}; the power limit applies to Intel Max nodes"
   ansible-playbook enroll-inference-node.yml -e "node=$1" -e "xpu_power_limit=$2"
   echo "node-config: $1 records $2 W per card; the next inference.yml --limit $1 applies it."
+}
+
+# A VM's settings are one playbook, so a new one is a task there, not a new
+# command here. The VMID is recorded first, so later runs need only the name.
+nonint_configure_vm() {
+  [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: node-config nonint configure-vm <name> [vmid]"
+  local i vmid="${2:-}"
+  valid_name "$1" || die "$1: a node name is lowercase letters, digits and hyphens"
+  [ -z "$vmid" ] || valid_vmid "$vmid" || die "$vmid: a VMID is a whole number, 100 or more"
+  load_nodes
+  i="$(node_index "$1")" || die "$1 is not registered"
+  if [ -n "$vmid" ]; then
+    ansible-playbook enroll-inference-node.yml -e "node=$1" -e "vmid=$vmid"
+    echo
+  elif [ "${N_VMID[$i]}" = - ]; then
+    die "$1 has no VMID recorded: node-config nonint configure-vm $1 <vmid>"
+  fi
+  ansible-playbook node-vm.yml --limit "$1"
 }
 
 nonint_remove() {
@@ -380,6 +411,63 @@ on the node changes, and its facts history stays in $FACTS_DIR/$name."
   pause
 }
 
+# Leaves whiptail for the run: the Summary lines say what the VM needs.
+do_vm_menu() {
+  local args=() i name vmid text
+  load_nodes
+  [ "${#N_NAME[@]}" -gt 0 ] || { msgbox "Configure a VM" "No inference nodes are registered."; return 0; }
+  for i in "${!N_NAME[@]}"; do
+    args+=("${N_NAME[$i]}" " ${N_HOST[$i]} ($([ "${N_VMID[$i]}" = - ] && echo "no VMID" || echo "VM ${N_VMID[$i]}"))")
+  done
+  name="$(whiptail --backtitle "$BACKTITLE" --title "Configure a VM" \
+    --menu "The node whose VM to configure. It must run on this cluster's Proxmox host." \
+    16 "$WT_WIDTH" 8 "${args[@]}" 3>&1 1>&2 2>&3)" || return 0
+  i="$(node_index "$name")"
+  vmid="${N_VMID[$i]#-}"
+  while true; do
+    vmid="$(ask "Configure a VM" "VMID of $name on this Proxmox host.
+
+Installs the QEMU guest agent in the guest, then enables it on the VM.
+The VM is never restarted: if it needs a full shutdown and start from
+Proxmox, the summary says so. Run this again afterwards to check it." "$vmid")" || return 0
+    valid_vmid "$vmid" && break
+    msgbox "Configure a VM" "A VMID is a whole number, 100 or more."
+  done
+  clear
+  if nonint_configure_vm "$name" "$vmid" </dev/null; then
+    echo
+    echo "node-config: $name's VM is configured; see the Summary above."
+  else
+    echo
+    echo "node-config: $name's VM could not be configured; see the output above."
+  fi
+  pause
+}
+
+do_power_limit_menu() {
+  local args=() i name watts
+  load_nodes
+  for i in "${!N_NAME[@]}"; do
+    [ "${N_VENDOR[$i]}" = intel ] && args+=("${N_NAME[$i]}" " ${N_HOST[$i]} (${N_POWER[$i]/#-/150} W)")
+  done
+  [ "${#args[@]}" -gt 0 ] || { msgbox "Power Limit" "No Intel Max nodes are registered."; return 0; }
+  name="$(whiptail --backtitle "$BACKTITLE" --title "Power Limit" \
+    --menu "The Intel Max node whose power limit to set." \
+    16 "$WT_WIDTH" 8 "${args[@]}" 3>&1 1>&2 2>&3)" || return 0
+  i="$(node_index "$name")"
+  watts="${N_POWER[$i]/#-/150}"
+  while true; do
+    watts="$(ask "Power Limit" "Watts per card on $name, 150 or more (the lowest xpu-smi accepts).
+The next inference.yml run on $name applies it." "$watts")" || return 0
+    valid_watts "$watts" && break
+    msgbox "Power Limit" "The power limit is whole watts, 150 or more."
+  done
+  clear
+  nonint_set_power_limit "$name" "$watts" </dev/null || true
+  echo
+  pause
+}
+
 interactive() {
   local choice
   [ -t 0 ] && [ -t 1 ] || die "the menu needs a terminal — see: node-config nonint"
@@ -389,13 +477,15 @@ interactive() {
   while true; do
     choice="$(whiptail --backtitle "$BACKTITLE" --title "$TITLE" \
       --ok-button Select --cancel-button Finish \
-      --menu "" 16 "$WT_WIDTH" 6 \
+      --menu "" 18 "$WT_WIDTH" 8 \
       "1 Prepare a Node" " The block to paste on a new node" \
       "2 Register a Node" " Name, address, GPUs; check SSH, record facts" \
       "3 Nodes" " Each node's config and last facts" \
       "4 Health Check" " Check every node against its config" \
       "5 Collect Facts" " Record every node's facts again" \
-      "6 Remove a Node" " Drop a node's config" \
+      "6 Configure a VM" " A VM node's settings: the guest agent" \
+      "7 Power Limit" " Watts per card on an Intel Max node" \
+      "8 Remove a Node" " Drop a node's config" \
       3>&1 1>&2 2>&3)" || exit 0
     case "$choice" in
       1\ *) do_prepare_menu ;;
@@ -403,7 +493,9 @@ interactive() {
       3\ *) do_nodes_menu ;;
       4\ *) do_health_menu ;;
       5\ *) do_facts_menu ;;
-      6\ *) do_remove_menu ;;
+      6\ *) do_vm_menu ;;
+      7\ *) do_power_limit_menu ;;
+      8\ *) do_remove_menu ;;
     esac
   done
 }
@@ -420,6 +512,7 @@ case "${1:-}" in
       collect-facts) shift; nonint_collect_facts "$@" ;;
       health) shift; nonint_health "$@" ;;
       set-power-limit) shift; nonint_set_power_limit "$@" ;;
+      configure-vm) shift; nonint_configure_vm "$@" ;;
       remove) shift; nonint_remove "$@" ;;
       *) usage ;;
     esac
