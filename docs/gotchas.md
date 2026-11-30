@@ -21,6 +21,16 @@ on the remaining service CTs:
   (`proxmox_storage_contents_info`). A host that already holds an older build
   keeps using it; nothing forces a newer image under existing CTs.
 
+- **A guest reboot does not add the QEMU guest agent's device.** Enabling
+  `agent` on a running VM leaves it pending: the virtio-serial port
+  (`/dev/virtio-ports/org.qemu.guest_agent.0`) appears only when the QEMU
+  process starts again, so the VM needs a shutdown and a start from Proxmox.
+  `reboot` inside the guest keeps the same QEMU process. Until then
+  `qemu-guest-agent.service` is inactive with an unmet condition, which is
+  normal, and `systemctl enable` reports it as `static` because udev starts
+  it. `node-vm.yml` reports which VMs still need the cycle; see
+  [Inference nodes](README.md#inference-nodes).
+
 - **`[WARNING]: GetObjectTagging is not implemented by your storage provider`
   is expected on manifest writes.** `amazon.aws.s3_object` reads an object's
   tags after every upload, with no option to skip it, and Garage has no object

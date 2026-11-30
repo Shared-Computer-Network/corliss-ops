@@ -31,6 +31,10 @@
 #
 # xpu_power_limit is watts per card on an Intel Max node (roles/intel_xpu);
 # 150 is the lowest xpu-smi accepts, so nothing lower is recorded.
+#
+# vmid marks a node as a VM on this cluster's Proxmox host (proxmox_node_name),
+# and node-vm.yml configures that VM. A bare-metal node has none.
+# (node-config nonint configure-vm q02a 201 records it and runs node-vm.yml.)
 
 - name: Record an inference node in the runtime inventory
   hosts: localhost
@@ -83,10 +87,11 @@
           - node_vendor in vendor_groups
           - gpu_count is not defined or (gpu_count | string is match('^[0-9]+$'))
           - xpu_power_limit is not defined or (xpu_power_limit | string is match('^[0-9]+$') and xpu_power_limit | int >= 150)
+          - vmid is not defined or (vmid | string is match('^[1-9][0-9]*$') and vmid | int >= 100)
         fail_msg: >-
           A new node needs address and gpu_vendor ({{ vendor_groups.keys() | join(' or ') }});
           gpu_count is a whole number, and xpu_power_limit whole watts, 150 or more
-          (the lowest xpu-smi accepts). e.g.
+          (the lowest xpu-smi accepts), and vmid a Proxmox VMID (100 or more). e.g.
           -e "node=q02b address=192.168.6.82 gpu_vendor=nvidia gpu_count=4"
         quiet: true
       when: node_state == 'present'
@@ -106,6 +111,7 @@
             | combine({'llama_port': llama_port | int} if llama_port is defined else {})
             | combine({'llama_extra_args': llama_extra_args} if llama_extra_args is defined else {})
             | combine({'xpu_power_limit': xpu_power_limit | int} if xpu_power_limit is defined else {})
+            | combine({'vmid': vmid | int} if vmid is defined else {})
           }}
       when: node_state == 'present'
 

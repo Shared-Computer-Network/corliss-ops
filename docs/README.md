@@ -334,9 +334,10 @@ menu offers to run that once a mode is saved, and a scripted change needs
 
 An inference node is any machine with GPUs that CT 100 reaches over SSH: bare
 metal on the LAN, or a VM with passed-through cards. corliss-ops treats the two
-the same and manages neither the hardware nor the VM: creating a VM, PCI
-passthrough and the host's IOMMU setup sit outside it, and a VM is simply a
-machine at an address. The nodes run `llama-server` only (no double duty, the
+the same over SSH and builds neither the hardware nor the VM: creating a VM,
+PCI passthrough and the host's IOMMU setup sit outside it. A VM on this
+cluster's Proxmox host can record its VMID, and then corliss-ops also asserts
+that VM's settings (Configure a VM, below). The nodes run `llama-server` only (no double duty, the
 vault's ADR-001) and are reached for inference by the LiteLLM gateway. The
 *baseline embedding* model is **not** on them: it runs as an always-on CPU
 `llama-server` in the `litellm` CT (see [`litellm`](roles/litellm.md)), so
@@ -363,8 +364,9 @@ A node is recreated from three things, as everything in corliss-ops is
 | `ansible_host` | node-config, Register | Whatever reaches the node: a LAN IP, a DNS name, a Tailscale 100.x. |
 | `ansible_user` | enroll (always `ansible`) | The user Prepare creates. |
 | `gpu_vendor` | node-config, Register | `nvidia` or `intel`. Puts the node in `nvidia_nodes` or `intel_xpu_nodes`, which decides its driver stack. |
-| `xpu_power_limit` | node-config, `set-power-limit` | Watts per card on an Intel Max node, 150 or more (the lowest `xpu-smi` accepts; the default). Applied by the next `inference.yml` run without a reboot. |
+| `xpu_power_limit` | node-config, Power Limit (`set-power-limit`) | Watts per card on an Intel Max node, 150 or more (the lowest `xpu-smi` accepts; the default). Applied by the next `inference.yml` run without a reboot. |
 | `gpu_count` | node-config, Register | How many GPUs the node should show; the health check fails a node that shows another number. |
+| `vmid` | node-config, Configure a VM (`configure-vm`) | The node's VMID on this cluster's Proxmox host (`proxmox_node_name`); marks it as a VM whose settings `node-vm.yml` owns. Bare-metal nodes have none. |
 | `llama_model_file`, `llama_port`, `llama_extra_args` | `enroll-inference-node.yml -e` | Serving config for [`llama_server`](roles/llama_server.md). |
 
 Anything a node needs that cannot be written as one of these is a **gap**: it
@@ -386,6 +388,7 @@ node-config nonint show-nodes         # each node's config, its last facts and h
 ansible-playbook inference.yml --limit q02b              # NVIDIA: nvidia_cuda + llama_server
 node-config nonint set-power-limit q02a 150              # Intel Max: watts per card, before its run
 ansible-playbook inference.yml --limit q02a              # Intel Max: intel_xpu (reboots up to twice)
+node-config nonint configure-vm q02a 201                 # a VM node: record its VMID, configure the VM
 ```
 
 **Prepare** prints one block, with CT 100's root public key filled in, that
@@ -413,6 +416,22 @@ no unit has failed, the serving unit, once installed, is active and answers
 pins (`gpu_stack_pins`), where there are pins. Each node gets a Summary of PASS/FAIL lines, the
 result goes to `health.json` beside the facts, and a failing node fails the
 run. A node with no driver yet fails, which is the point: it is not ready.
+
+**Configure a VM** ([`node-vm.yml`](../ansible/node-vm.yml)) is for a node
+that is a VM on this cluster's Proxmox host. It records the VMID, then holds
+every VM-level setting corliss-ops owns, so a new one is a task there rather
+than a new command. Today that is the QEMU guest agent, in an order that
+matters: an agent enabled on the VM with nothing answering in the guest stalls
+backups and shutdowns. So it first installs `qemu-guest-agent` in the guest
+(started once its device exists; the unit is static), and only for a guest
+that got through that does it set `agent: enabled=1,fstrim_cloned_disks=1`
+on the VM over the API. The agent's device appears only when the QEMU process
+starts again, and the play never stops or restarts a VM: its Summary says
+which VM **needs a full shutdown and start from Proxmox** (a reboot inside the
+guest is not enough). After that, running it again is the check: the agent
+answers a ping and nothing is pending. The ping needs the token's agent
+privilege, which `bootstrap.sh` adds (rerun it on a host bootstrapped
+earlier; it widens the role without re-minting the token).
 
 Each node can report to the cluster's monitor through an agent installed by a
 script CT 100 prints (`scn-config nonint print-monitor-agent-install <name>`);
@@ -452,6 +471,7 @@ Prepare.
 | `enroll-inference-node.yml` | CT 100 (local) | Record an inference node's config in the runtime inventory, in its vendor group, or drop it (`-e state=absent`). Records only (the engine behind `node-config`'s Register and Remove; [ADR-0014](decisions/0014-node-config.md)) |
 | `node-facts.yml`      | CT 100 → SSH   | Read-only: record each inference node's OS, kernel, held packages, GPUs, driver view, failed units and serving state against its config and `ops_version`, in `/var/lib/corliss-ops/nodes/<node>/` (the engine behind `node-config`'s Register and Collect Facts) |
 | `node-health.yml`     | CT 100 → SSH   | Record the facts, then check each node against its config (GPU count on the bus and in the driver, failed units, serving `/health`); writes `health.json` and fails a node that misses a check (the engine behind `node-config`'s Health Check) |
+| `node-vm.yml`         | CT 100 → SSH + API | For each node with a recorded `vmid`: install the QEMU guest agent in the guest, then enable it on the VM over the API, and report which VMs need a full shutdown and start, and whether the agent answers. Never restarts a VM. Every VM-level setting goes here (the engine behind `node-config`'s Configure a VM) |
 | `inference.yml`       | CT 100 → SSH   | Configure the inference nodes, one play per vendor group, each starting with key-only SSH: `nvidia_nodes` get `nvidia_cuda` + `llama_server`, `intel_xpu_nodes` get `intel_xpu` |
 | `add-github-user.yml` | CT 100 (local) + SSH | Create a human admin account from GitHub keys, with sudo, on CT 100 + inference nodes, and turn off password SSH there (#56) |
 | `backup.yml`          | CT 100 (local) | Install restic + a daily timer backing up control-node runtime state to the object store |
@@ -478,7 +498,7 @@ PATH when the control node is configured. The convention:
 | ------- | ---- | --------- |
 | `scn-config` | Menu-driven cluster configuration, in the order a new cluster needs it: configure the control node and check the API token, record the [cluster settings](#cluster-settings) (Proxmox host name, domain, membership registry, scn-chat admin key), assign each service its CTID ([Service CTID assignment](#service-ctid-assignment)), provision the assigned services in dependency order, manage the cluster's admins, set the outbound mail relay, set the [TLS mode](#cluster-tls-mode), rotate signing keys, choose which release scn-chat and Corliss deploy, and install the monitoring agents | [`assign.yml`](#playbooks), [`provision.yml`](#playbooks), [`admins.yml`](#playbooks), [`set-smtp.yml`](#playbooks), [`set-scn-chat-key.yml`](#playbooks), [`rotate-key.yml`](#playbooks), [`set-version.yml`](#playbooks), [`monitor-agent.yml`](#playbooks), and `site.yml`, `verify-proxmox.yml`, `set-domain.yml`, `set-handle-domain.yml`, `set-registry.yml`, `set-node.yml`, `set-tls.yml` |
 | `scn-config nonint <command>` | The same, scripted: `setup`; `show-proxmox-host`, `set-proxmox-host <name>`; `show-domain`, `set-domain <domain>`, `set-handle-domain <domain> [--no-cluster-domain]`, `clear-handle-domain`; `show-registry`, `set-registry <client_key\|service_did> <value>`; `show-ctid`, `assign-ctid <service> <ctid>`, `assign-ctid-defaults`; `show-admins`, `add-admin <handle-or-did> [--admit] [--tier T]`, `remove-admin <handle-or-did>`, `apply-admins [corliss] [pds] [beszel]` (gives the roster as it stands to everything that keeps a copy; all of them when none is named); `show-smtp`, `set-smtp` (URL on stdin), `clear-smtp`; `show-scn-chat-key`, `set-scn-chat-key` (key on stdin), `clear-scn-chat-key`; `show-tls`, `set-tls <acme\|none> [email]`; `set-alert-email <address>`, `clear-alert-email`; `apply-monitor-agents [host…]` (every host when none is named), `print-monitor-agent-install <machine>` (a root install script for an inference node, on stdout) | the same playbooks |
-| `node-config` | Menu-driven inference node configuration: print the block that prepares a new node, register a node (name, address, GPU vendor and count) and record its facts, list each node's config against its last facts, check every node against its config, collect facts again, remove a node. See [Inference nodes](#inference-nodes) and [ADR-0014](decisions/0014-node-config.md) | [`enroll-inference-node.yml`](#playbooks), [`node-facts.yml`](#playbooks), [`node-health.yml`](#playbooks) |
+| `node-config` | Menu-driven inference node configuration: print the block that prepares a new node, register a node (name, address, GPU vendor and count) and record its facts, list each node's config against its last facts, check every node against its config, collect facts again, configure a VM node's VM (guest agent), set an Intel Max node's power limit, remove a node. See [Inference nodes](#inference-nodes) and [ADR-0014](decisions/0014-node-config.md) | [`enroll-inference-node.yml`](#playbooks), [`node-facts.yml`](#playbooks), [`node-health.yml`](#playbooks), [`node-vm.yml`](#playbooks) |
 | `node-config nonint <command>` | The same, scripted: `print-node-prep`; `register <name> <address> <nvidia\|intel> [gpu_count]`; `show-nodes`; `health [node…]` and `collect-facts [node…]` (every node when none is named); `set-power-limit <name> <watts>`; `remove <name>` | the same playbooks |
 | `zai-backup [run]` | Run the control-node backup (also the timer's `ExecStart`) | restic |
 | `zai-backup <restic subcmd>` | Ad-hoc query/restore against the repo (`snapshots`, `check`, `restore …`) | restic |

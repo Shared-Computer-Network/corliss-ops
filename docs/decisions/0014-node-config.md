@@ -1,7 +1,8 @@
 # ADR-0014: Inference nodes are version, config and data, set with `node-config`
 
-> Status: **Accepted** (2026-11-27). Extends ADR-0010 (scn-config) and
-> ADR-0012 (versions are runtime data) to machines CT 100 reaches over SSH.
+> Status: **Accepted** (2026-11-27), principle 5 amended 2026-11-30 (VM
+> nodes). Extends ADR-0010 (scn-config) and ADR-0012 (versions are runtime
+> data) to machines CT 100 reaches over SSH.
 
 ## Context
 
@@ -62,10 +63,18 @@ control node from the usual bootstrap.
    these versions on this date" is a file, and drift is a diff. The health
    check compares what was observed against the config.
 
-5. **A node is a machine at an address.** Whether it is bare metal or a VM
-   with passed-through cards makes no difference to corliss-ops. It does not
-   create the VMs, configure passthrough or touch the hypervisor's IOMMU
+5. **A node is a machine at an address.** Bare metal and a VM with
+   passed-through cards are configured the same way over SSH. corliss-ops does
+   not create the VMs, configure passthrough or touch the hypervisor's IOMMU
    setup. Those are the machine's build, below the line this repo manages.
+
+   *Amended 2026-11-30:* a node that is a VM on this cluster's Proxmox host
+   records its `vmid`, and `node-vm.yml` asserts that VM's options over the
+   API (first the QEMU guest agent). All of a VM's settings live in that one
+   playbook behind one node-config entry, Configure a VM, so a new setting is
+   a task there, not a new command. It never stops, restarts or reboots a VM:
+   a change that needs the QEMU process to start again is reported, and the
+   operator does the shutdown and start.
 
 6. **One manual step per node, printed whole.** Before Ansible can reach a
    node it needs an `ansible` user with NOPASSWD sudo and CT 100's key.

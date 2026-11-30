@@ -298,16 +298,29 @@ done_ok "control node provisioned"
 step "Minting Proxmox API token + vault"
 PROVISIONED=0
 VAULT_PASS=""
+ROLE=ZaiProvision
+
+# Dedicated role: LXC lifecycle + storage, plus what node-vm.yml's guest
+# agent ping needs. PVE 9 split that out of VM.Monitor into
+# VM.GuestAgent.Audit, and each version rejects the other's name. Asserted on
+# every run, outside the token guard below, so rerunning this script widens
+# the role on a host bootstrapped before a privilege was added, without
+# re-minting the token. Add a privilege here, never by hand with pveum.
+PVE_MAJOR=$(pveversion | sed -n 's|^pve-manager/\([0-9]*\)\..*|\1|p')
+if [ "${PVE_MAJOR:-0}" -ge 9 ]; then AGENT_PRIV=VM.GuestAgent.Audit; else AGENT_PRIV=VM.Monitor; fi
+ROLE_PRIVS="VM.Allocate,VM.Clone,VM.Config.Disk,VM.Config.CPU,VM.Config.Memory,VM.Config.Network,VM.Config.Options,VM.PowerMgmt,VM.Audit,$AGENT_PRIV,Datastore.AllocateSpace,Datastore.AllocateTemplate,Datastore.Audit,Sys.Audit,Sys.Modify,SDN.Use,Pool.Allocate"
+command -v jq >/dev/null 2>&1 || $APT install jq
+if pveum role list --output-format json | jq -e --arg r "$ROLE" 'any(.[]; .roleid == $r)' >/dev/null; then
+  pveum role modify "$ROLE" --privs "$ROLE_PRIVS"
+else
+  pveum role add "$ROLE" --privs "$ROLE_PRIVS"
+fi
+
 if ! pct exec "$CTID" -- test -f /opt/corliss-ops/ansible/group_vars/all/vault.yml; then
-  ROLE=ZaiProvision
   TOKEN_USER=ansible@pve
   TOKEN_ID=provision
   HOST_IP=$(hostname -I | awk '{print $1}')
 
-  # Dedicated role — starting privilege set for LXC lifecycle + storage.
-  # Widen with `pveum role modify` if verify or CT creation hits a 403.
-  pveum role add "$ROLE" --privs \
-    "VM.Allocate,VM.Clone,VM.Config.Disk,VM.Config.CPU,VM.Config.Memory,VM.Config.Network,VM.Config.Options,VM.PowerMgmt,VM.Audit,Datastore.AllocateSpace,Datastore.AllocateTemplate,Datastore.Audit,Sys.Audit,Sys.Modify,SDN.Use,Pool.Allocate" 2>/dev/null || true
   pveum user add "$TOKEN_USER" 2>/dev/null || true
   pveum aclmod / --users "$TOKEN_USER" --roles "$ROLE" --propagate 1
 

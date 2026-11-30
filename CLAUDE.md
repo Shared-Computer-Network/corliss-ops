@@ -164,7 +164,9 @@ out and update the docs.
 - **Inference nodes are registered with `node-config`.** An inference node is
   any machine with GPUs CT 100 reaches over SSH as the `ansible` user, bare
   metal or a VM with passed-through cards; corliss-ops never creates the VM or
-  touches passthrough. `node-config` (same shape as scn-config: whiptail menu +
+  touches passthrough. A VM on this cluster's Proxmox host records its `vmid`,
+  and `node-vm.yml` (node-config, Configure a VM) owns every setting on that VM,
+  today the guest agent; it reports a needed power-cycle, never does one. `node-config` (same shape as scn-config: whiptail menu +
   `nonint`) is the only writer of a node's config, its entry in
   `inventory/local.yml` via `enroll-inference-node.yml`. `gpu_vendor` puts it
   in `nvidia_nodes` or `intel_xpu_nodes`, and a vendor's playbook targets only

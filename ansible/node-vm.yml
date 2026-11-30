@@ -1,0 +1,173 @@
+---
+# Configure the VM an inference node runs in. The front end is node-config
+# (Configure a VM, or `node-config nonint configure-vm <node> [vmid]`), which
+# records the node's vmid first:
+#
+#   ansible-playbook node-vm.yml               # every node with a recorded vmid
+#   ansible-playbook node-vm.yml --limit q02a  # one node
+#
+# A node is a VM when its config records a vmid on this cluster's Proxmox host
+# (proxmox_node_name). Bare-metal nodes have none and are skipped. Every VM
+# setting corliss-ops owns is a task here, so a new one is a new task, not a
+# new command. Today that is the QEMU guest agent:
+#
+#   1. In the guest: qemu-guest-agent installed, and running once its device
+#      exists. A guest that fails here leaves the play, so step 2 never runs
+#      for it: an agent enabled on the VM with nothing answering in the guest
+#      stalls backups and shutdowns waiting for it.
+#   2. On the VM, over the API: agent enabled, with fstrim on cloned disks.
+#   3. Report. The agent's virtio-serial device only appears when the QEMU
+#      process starts again, so a running VM holds the change as pending until
+#      someone shuts it down and starts it from Proxmox (a reboot inside the
+#      guest is not enough). This play never stops, restarts or reboots a VM;
+#      it says which ones need it. Run it again after that to verify: the
+#      agent then answers a ping.
+#
+# Guests are reached as the `ansible` user, like inference.yml. The VM side
+# goes through the API with the vault token, delegated to CT 100, which has no
+# SSH path to the host. See ADR-0014.
+
+- name: Configure inference node VMs
+  hosts: inference_nodes
+  remote_user: ansible
+  become: true
+  gather_facts: false
+  vars:
+    vm_agent: "enabled=1,fstrim_cloned_disks=1"
+    _api_auth: >-
+      PVEAPIToken={{ proxmox_api_user }}!{{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}
+    _api_vm: >-
+      https://{{ proxmox_api_host }}:8006/api2/json/nodes/{{ proxmox_node_name }}/qemu/{{ vmid }}
+  tasks:
+    - name: Skip nodes that are not VMs
+      ansible.builtin.meta: end_host
+      when: vmid is not defined
+
+    - name: Fail fast if the Proxmox node name is unrecorded
+      ansible.builtin.assert:
+        that: proxmox_node_name is defined
+        fail_msg: >-
+          proxmox_node_name is not recorded; run: scn-config nonint set-proxmox-host <name>
+        quiet: true
+
+    # --- 1. Guest ---------------------------------------------------------
+    - name: Install the QEMU guest agent
+      ansible.builtin.apt:
+        name: qemu-guest-agent
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    # The unit is static and started by udev when the agent's port appears, so
+    # there is nothing to enable (`systemctl enable` reports "static"). Before
+    # the VM's agent option takes effect the port doesn't exist, and starting
+    # the unit would only be skipped by its condition.
+    - name: Look for the agent's virtio-serial port
+      ansible.builtin.stat:
+        path: /dev/virtio-ports/org.qemu.guest_agent.0
+      register: agent_port
+
+    - name: Start the agent where its port exists
+      ansible.builtin.systemd_service:
+        name: qemu-guest-agent
+        state: started
+      when: agent_port.stat.exists
+
+    # --- 2. The VM, over the API --------------------------------------------
+    # config: pending is the config with pending changes applied, what the VM
+    # will run at its next start; comparing against it keeps a second run
+    # before the power-cycle from setting the agent again.
+    - name: Read the VM's config as it will next start
+      community.proxmox.proxmox_vm_info:
+        api_host: "{{ proxmox_api_host }}"
+        api_user: "{{ proxmox_api_user }}"
+        api_token_id: "{{ proxmox_api_token_id }}"
+        api_token_secret: "{{ proxmox_api_token_secret }}"
+        # Proxmox serves a self-signed cert; see provision.yml.
+        validate_certs: false
+        node: "{{ proxmox_node_name }}"
+        type: qemu
+        vmid: "{{ vmid }}"
+        config: pending
+      register: vm_next
+      delegate_to: localhost
+      become: false
+
+    - name: Require the VM on this Proxmox host
+      ansible.builtin.assert:
+        that: vm_next.proxmox_vms | length == 1
+        fail_msg: >-
+          No VM {{ vmid }} on {{ proxmox_node_name }}. Record the right VMID:
+          node-config nonint configure-vm {{ inventory_hostname }} <vmid>
+        quiet: true
+
+    # proxmox_kvm reports changed on every update, so it runs only when the
+    # agent setting differs. name is passed back unchanged; it is the field
+    # the module's update path expects.
+    - name: Enable the guest agent on the VM
+      community.proxmox.proxmox_kvm:
+        api_host: "{{ proxmox_api_host }}"
+        api_user: "{{ proxmox_api_user }}"
+        api_token_id: "{{ proxmox_api_token_id }}"
+        api_token_secret: "{{ proxmox_api_token_secret }}"
+        validate_certs: false
+        api_timeout: 120
+        node: "{{ proxmox_node_name }}"
+        vmid: "{{ vmid }}"
+        name: "{{ vm_next.proxmox_vms[0].name }}"
+        agent: "{{ vm_agent }}"
+        update: true
+      register: agent_set
+      when: vm_next.proxmox_vms[0].config.agent | default('') != vm_agent
+      delegate_to: localhost
+      become: false
+
+    # --- 3. Report ------------------------------------------------------------
+    # Read after the change: a stopped VM takes it at once, a running one keeps
+    # its old value here until its QEMU process starts again.
+    - name: Read the VM's running config
+      community.proxmox.proxmox_vm_info:
+        api_host: "{{ proxmox_api_host }}"
+        api_user: "{{ proxmox_api_user }}"
+        api_token_id: "{{ proxmox_api_token_id }}"
+        api_token_secret: "{{ proxmox_api_token_secret }}"
+        validate_certs: false
+        node: "{{ proxmox_node_name }}"
+        type: qemu
+        vmid: "{{ vmid }}"
+        config: current
+      register: vm_now
+      delegate_to: localhost
+      become: false
+
+    # Needs the agent privilege bootstrap.sh grants (VM.GuestAgent.Audit on
+    # PVE 9, VM.Monitor before). The module has no ping, so
+    # this is the API call itself. A VM not yet cycled answers with an error,
+    # which is a report here, not a failure.
+    - name: Ping the guest agent
+      ansible.builtin.uri:
+        url: "{{ _api_vm }}/agent/ping"
+        method: POST
+        headers:
+          Authorization: "{{ _api_auth }}"
+        validate_certs: false
+        status_code: [200]
+      register: agent_ping
+      failed_when: false
+      no_log: true
+      delegate_to: localhost
+      become: false
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg:
+          - "{{ inventory_hostname }} is VM {{ vmid }} on {{ proxmox_node_name }} ({{ vm_now.proxmox_vms[0].status }})"
+          - "guest  qemu-guest-agent installed{{ ', running' if agent_port.stat.exists else ', its port appears after the power-cycle' }}"
+          - "vm     agent {{ vm_agent }}{{ ' (set this run)' if agent_set is changed else '' }}"
+          - >-
+            {{ 'NEEDS  a full shutdown and start from Proxmox (a reboot inside the guest is not enough)'
+               if vm_now.proxmox_vms[0].config.agent | default('') != vm_agent
+               else 'ready  nothing pending' }}
+          - >-
+            ping   {{ 'ok' if agent_ping.status | default(0) == 200
+                      else 'not answering (' ~ (agent_ping.json.message | default(agent_ping.msg | default('no reply')) | trim) ~ ')' }}
