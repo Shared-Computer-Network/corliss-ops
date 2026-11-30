@@ -32,7 +32,11 @@ on the box, `0600`, no manual entry required.
   `ed25519` key generated on CT 100 and injected at create time — key-only
   login, no passwords.
 - **API auth**: the Proxmox API token is scoped to a dedicated `ZaiProvision`
-  role (`ansible@pve`), not `root@pam`.
+  role (`ansible@pve`), not `root@pam`. Its privileges are one list in
+  `host/bootstrap.sh`, set on every run, so widening it is a reviewed change to
+  that list, never a hand `pveum` edit. Reading a VM's guest agent
+  (`VM.GuestAgent.Audit`) is on it for `node-vm.yml`'s ping; nothing executes
+  commands in a guest through the agent.
 - **Host key checking**: `ansible.cfg` uses trust-on-first-use
   (`StrictHostKeyChecking=accept-new`) with a pinned `known_hosts`, not
   `host_key_checking=False`.

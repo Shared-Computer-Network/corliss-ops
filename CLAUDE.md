@@ -75,7 +75,9 @@ out and update the docs.
   host-side per-CT scripting.
 - **Proxmox auth = API token, not root@pam.** User `ansible@pve`, role
   `ZaiProvision` (privsep 0). Token is sufficient for the full create lifecycle
-  (confirmed) — do not fall back to root@pam.
+  (confirmed) — do not fall back to root@pam. The role's privileges are one
+  list in `host/bootstrap.sh`, asserted on every run, so a new privilege is an
+  edit to that list and a bootstrap rerun on each host, never a hand `pveum`.
 - **Internal network on `vmbr1` (`10.1.1.0/24`, no uplink).** Host = `10.1.1.1`
   and is the NAT gateway for internal-only CTs. Addresses derive from the CTID
   (`10.1.1.{ctid}`, static); CTIDs follow a tiered convention — `100-109` core

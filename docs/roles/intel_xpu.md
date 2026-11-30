@@ -60,7 +60,7 @@ Each is a blueprint default from Q01; a node overrides it in its inventory entry
 | `xpu_kernel` | `6.8.0-146-generic` | The pinned, held kernel. Q01 runs it. Nothing from 6.8.0-147 on builds the driver. |
 | `xpu_fallback_kernel` | `6.8.0-139-generic` | Kept installed (not held) as a GRUB fallback; the one kernel proven on both Q01 and salmon. |
 | `xpu_kernel_cmdline` | `pci=realloc=off` | Required on every node: without it the kernel moves the card's BARs at boot and the card can't complete GPU work. Q01's extra `erst_disable` was only for chasing a reset. |
-| `xpu_power_limit` | `150` | Watts per card. **Per-node config:** `node-config nonint set-power-limit <node> <watts>`. 150 is the lowest `xpu-smi` accepts and what Q01 holds with four cards. Raise it only for cooling measured to sustain more. |
+| `xpu_power_limit` | `150` | Watts per card. **Per-node config:** node-config → Power Limit, or `node-config nonint set-power-limit <node> <watts>`. 150 is the lowest `xpu-smi` accepts and what Q01 holds with four cards. Raise it only for cooling measured to sustain more. |
 | `xpu_repo_key_url`, `xpu_repo` | Intel's GPU repo, `noble/lts/2523 unified` | Where the stack comes from. |
 | `xpu_packages` | the runbook's list | Installed. |
 | `xpu_held_packages` | driver, firmware, `xpu-smi`, Level Zero, OpenCL, the two dev packages | Held after install. Their versions are `gpu_stack_pins` (group vars, not role defaults, so `node-health.yml` sees them too). |
