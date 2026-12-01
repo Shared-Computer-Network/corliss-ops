@@ -59,6 +59,15 @@
     create: true
     mode: "0644"
 
+# The login banner prints a cached check (91-release-upgrade) for up to a day,
+# so one written before Prompt=never keeps offering 26.04. With Prompt=never
+# the next check writes it empty, so emptying it here is the steady state.
+- name: Clear a cached release-upgrade offer
+  ansible.builtin.copy:
+    content: ""
+    dest: /var/lib/ubuntu-release-upgrader/release-upgrade-available
+    mode: "0644"
+
 # --- 1. Kernel ------------------------------------------------------------------
 - name: Install the pinned kernel and its fallback
   ansible.builtin.apt:
@@ -283,8 +292,10 @@
   retries: 30
   delay: 10
 
+# By identifier, not unit: xpu-smi logs binary xpumcli_audit entries under the
+# powercap unit, and Ansible refuses output that isn't valid UTF-8.
 - name: Read the boot units' journals
-  ansible.builtin.command: journalctl -b -u scn-pvc-init -u scn-pvc-powercap --no-pager -o cat
+  ansible.builtin.command: journalctl -b -t scn-pvc-init -t scn-pvc-powercap --no-pager -o cat
   register: xpu_journal
   changed_when: false
 
