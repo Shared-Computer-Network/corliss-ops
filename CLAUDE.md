@@ -168,7 +168,7 @@ out and update the docs.
   metal or a VM with passed-through cards; corliss-ops never creates the VM or
   touches passthrough. A VM on this cluster's Proxmox host records its `vmid`,
   and `node-vm.yml` (node-config, Configure a VM) owns every setting on that VM,
-  today the guest agent; it reports a needed power-cycle, never does one. `node-config` (same shape as scn-config: whiptail menu +
+  today the guest agent and the model share (virtiofs from the host's `models` directory mapping); it reports a needed power-cycle, never does one. `node-config` (same shape as scn-config: whiptail menu +
   `nonint`) is the only writer of a node's config, its entry in
   `inventory/local.yml` via `enroll-inference-node.yml`. `gpu_vendor` puts it
   in `nvidia_nodes` or `intel_xpu_nodes`, and a vendor's playbook targets only

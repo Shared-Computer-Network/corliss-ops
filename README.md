@@ -166,7 +166,7 @@ itself from this repo.
    inventory and its facts; Health Check compares what the node shows against
    that config. NVIDIA nodes are then configured with `inference.yml`. A node
    that is a VM on this Proxmox host also gets Configure a VM: it records the
-   VMID and sets the VM up (today the QEMU guest agent). It never restarts the
+   VMID and sets the VM up (today the QEMU guest agent and the shared model drive). It never restarts the
    VM; when the VM needs a full shutdown and start from Proxmox it says so, and
    running it again afterwards is the check. See
    [docs](docs/README.md#inference-nodes).

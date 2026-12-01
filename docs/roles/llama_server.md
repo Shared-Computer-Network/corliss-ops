@@ -88,5 +88,8 @@ ssh ansible@<node> 'sudo systemctl start llama-server && curl -s localhost:8080/
   the GGUF named by `llama_model_file`, then start the service. Two known gaps
   ([ADR-0014](../decisions/0014-node-config.md)): the hand-staged GGUF, and the
   llama.cpp clone tracking HEAD rather than a recorded ref.
+- On a VM node whose host has a `models` directory mapping, `/opt/models` is
+  the shared model drive (virtiofs, mounted by `node-vm.yml`), so a GGUF
+  staged once is there for every VM on that host.
 - Pascal cards (1080 Ti) want K-quants, not IQ-quants — see the vault's Models
   note. That's a model-selection concern, not a role setting.
