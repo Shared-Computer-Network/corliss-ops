@@ -392,6 +392,7 @@ node-config nonint register q02b 192.168.6.82 nvidia 4   # record it, check SSH,
 node-config nonint health q02b        # record facts again, then check them against the config
 node-config nonint show-nodes         # each node's config, its last facts and health
 ansible-playbook inference.yml --limit q02b              # NVIDIA: nvidia_cuda + llama_server
+ansible-playbook inference.yml --limit q02b --tags nvidia_cuda   # NVIDIA: the driver alone
 node-config nonint set-power-limit q02a 150              # Intel Max: watts per card, before its run
 ansible-playbook inference.yml --limit q02a              # Intel Max: intel_xpu (reboots up to twice)
 node-config nonint configure-vm q02a 201                 # a VM node: record its VMID, configure the VM

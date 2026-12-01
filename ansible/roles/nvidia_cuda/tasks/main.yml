@@ -47,10 +47,16 @@
       Standard mode) before installing the NVIDIA driver, then re-run.
     success_msg: "Secure Boot is off — safe to build the NVIDIA module."
 
+# The metapackage, not the running kernel's headers: it follows linux-image-amd64,
+# so DKMS builds the module for every kernel apt installs, including one
+# installed but not yet booted. Headers for only the running kernel left q02b
+# rebooting into 6.12.118 with a module built for 117 alone. New headers mean a
+# new build, so they reboot too.
 - name: Install kernel headers (DKMS needs these to build the NVIDIA module)
   ansible.builtin.apt:
-    name: "linux-headers-{{ ansible_kernel }}"
+    name: linux-headers-amd64
     state: present
+  notify: reboot
 
 - name: Install the NVIDIA driver and CUDA toolkit
   ansible.builtin.apt:

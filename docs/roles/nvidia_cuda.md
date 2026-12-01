@@ -24,7 +24,7 @@ verifies `nvidia-smi`. It runs first in `inference.yml`.
 | Install `mokutil` | `ansible.builtin.apt` | Needed to read the Secure Boot state in the next task. |
 | Read the Secure Boot state | `ansible.builtin.command: mokutil --sb-state` (`changed_when/failed_when: false`) | Capture the state without failing the run yet. |
 | Fail if Secure Boot is enabled | `ansible.builtin.assert` | Unsigned NVIDIA modules won't load under Secure Boot — fail fast with a fix message instead of rebooting into a driver that never loads. |
-| Install kernel headers | `ansible.builtin.apt` (`linux-headers-{{ ansible_kernel }}`) | DKMS builds the NVIDIA module against the running kernel's headers. |
+| Install kernel headers | `ansible.builtin.apt` (`linux-headers-amd64`), notifies `reboot` | The metapackage follows `linux-image-amd64`, so DKMS builds the module for every kernel apt installs, including one installed but not yet booted. Headers for only the running kernel left q02b booting 6.12.118 with a module built for 117 alone. |
 | Install the driver + CUDA toolkit | `ansible.builtin.apt` (`nvidia_packages`) | The driver, `nvidia-cuda-toolkit`, and `nvidia-cuda-toolkit-gcc`. Notifies `reboot`. |
 | Reboot now if the driver was installed | `ansible.builtin.meta: flush_handlers` | The module must be loaded before later tasks / the `llama_server` build — can't defer to end-of-play. |
 | Wait for the host to come back | `ansible.builtin.wait_for_connection` | Re-establish the connection after reboot. |
