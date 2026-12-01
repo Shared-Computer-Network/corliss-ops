@@ -20,35 +20,37 @@
 # source that is down fails every provision that has to clone. Point this back
 # at the fork once it is synced and the knot's uptime is something we rely on.
 #
-# Pinned to 19b34ef1f1f5 (2026-11-19, upstream main): atproto-pds 0.15.0-rc.8,
+# Pinned to 4a8b9a4a9445 (2026-11-27), the 0.15.0 release: atproto-pds 0.15.0,
 # workspace edition 2024 / rust-version 1.97 (rust-toolchain.toml pins 1.97,
 # which cargo installs from the clone) / license MIT, verified against that
-# commit. It replaced be466e5aec3d (2026-10-30, 101 commits earlier). What the
-# bump is for: the 2026-11-05 and 2026-11-12 spaces alphas, and draft-04 repo
-# and firehose conformance. importRepo and uploadBlob are stricter, so a
-# malformed repo that imported before may now be refused on migration.
+# commit. It replaced 19b34ef1f1f5 (0.15.0-rc.8, 2026-11-19, 25 commits
+# earlier). What the bump is for: the 2026-11-24 spaces alpha.
 #
-# The 2026-11-12 alpha is a hard cut with no aliases: getSpaceCredential is
-# authorizeSpaceSync, notifyWrite is notifyRepoUpdate, listRepos is
-# listWriters, and member changes are batched (putMembers/removeMembers). A
-# client still on the 2026-10-29 alpha fails here; gel.chat is on this alpha
-# from v0.20.0. scn_chat_version (the scn_chat role's defaults) follows latest.
-# A bump that changes the alpha pins it to the matching gel.chat release first
-# and moves the two together, the PDS first and scn-chat right after.
+# The 2026-11-24 alpha is a hard cut with no aliases: space URIs are
+# at:space/<did>/<type>/<skey>, no longer at://<did>/space/<type>/<skey>, in
+# params, tokens, MAC headers and archives. Space methods refuse app-password
+# sessions (apps use OAuth, scripts the account password), space writes have
+# their own points-weighted rate limits, and activateAccount checks the DID
+# document's #atproto_kem key (backfilled on Heron in #104). gel.chat is on
+# this alpha from v0.22.0. This bump did not pin scn_chat_version (#133): chat's
+# space sync is down from the PDS deploy until v0.22.0 ships on latest.
 #
-# Checked against 19b34ef before bumping: the four build features below and
+# Checked against 4a8b9a4 before bumping: the four build features below and
 # every PDS_* name the role's templates write still exist; the new optional
-# PDS_METADATA_MAX_AGE, PDS_ENTRYWAY_INTERNAL_URL and
-# PDS_SPACE_SUBSPACE_MAX_DEPTH are left at their defaults. The first boot runs
-# migrations that drop space_notify_registration,
-# space_deleted_notification_retry and two space_repo columns, taking every
-# syncer registration with them (gel.chat re-registers at startup). That cannot
-# be undone and the older binary cannot run on the result, so snapshot
-# /var/lib/pds with the service stopped before the first boot.
+# PDS_RATE_LIMIT_SPACE_WRITE_HOUR/_DAY and
+# PDS_RATE_LIMIT_NOTIFY_REPO_UPDATE_HOUR/_DAY are left at their defaults
+# (5000, 35000, 1500, 10000). Five
+# migrations run, the accounts ones at boot and the actor ones as each store is
+# first opened: they rewrite every stored space URI to at:space/, drop syncer
+# registrations made over the old form (gel.chat re-registers at startup), and
+# add rate_limit_window.points. That cannot be undone and the older binary
+# cannot run on the result, so snapshot /var/lib/pds with the service stopped
+# before the first boot.
 #
-# Upstream publishes no tag to fetch, so the revision IS the reproducibility
-# pin. A bump drives a re-clone + rebuild (cold cargo build, ~15-30 min, same
-# budget as happyview); re-verify pds_version against the new commit.
+# Upstream tags releases now (0.15.0), but the revision stays the
+# reproducibility pin. A bump drives a re-clone + rebuild (cold cargo build,
+# ~15-30 min, same budget as happyview); re-verify pds_version against the new
+# commit.
 #
 # A bump can also carry operator steps. Before bumping, read the "Projects that
 # run atproto-pds" section of every brief in upstream's docs/migrations/ from
@@ -57,8 +59,8 @@
 # `atproto-pds-admin account publish-kem-key --all`, which went unrun until
 # 2026-11-25. Record what was run, and what it reported, on the bump's issue.
 pds_repo_url: "https://tangled.org/ngerakines.me/atproto-crates"
-pds_version: "0.15.0-rc.8"        # informational; verified against the checkout
-pds_revision: "19b34ef1f1f5d3853bcf0f964066525d4c564961"
+pds_version: "0.15.0"             # informational; verified against the checkout
+pds_revision: "4a8b9a4a94454b4a9816963de74c39266bc26b94"
 
 # Build features — the default sqlite storage profile stays on. clap is
 # REQUIRED (both bin targets gate on it); smtp = outbound mail (invites/2FA),

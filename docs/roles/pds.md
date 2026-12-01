@@ -73,8 +73,8 @@ committed. Key defaults in `roles/pds/defaults/main.yml`:
 | Var | Default | Meaning |
 |---|---|---|
 | `pds_repo_url` | `https://tangled.org/ngerakines.me/atproto-crates` | build source: Nick's canonical workspace. The SCN fork (`sharedcomputer.network/atproto-crates`, on the @commonscomputer.com knot) is not used while it trails upstream; see the comment in `defaults/main.yml` |
-| `pds_revision` | `19b34ef1f1f5…` | **the reproducibility pin**, a commit SHA |
-| `pds_version` | `0.15.0-rc.8` | informational; verified against the checkout |
+| `pds_revision` | `4a8b9a4a9445…` | **the reproducibility pin**, a commit SHA |
+| `pds_version` | `0.15.0` | informational; verified against the checkout |
 | `pds_hostname` | `pds.{{ cluster_domain }}` | public hostname (SCN: `pds.sharedcomputer.network`) |
 | `pds_service_did` | `did:web:pds.{{ cluster_domain }}` | the PDS's own service identity |
 | `pds_handle_domain` | `{{ cluster_domain }}` | where member handles are issued. Recorded per cluster with `scn-config` (Cluster Settings, Domains), never by hand (SCN: `sharedcomputer.net`) |
