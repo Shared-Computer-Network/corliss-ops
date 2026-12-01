@@ -16,7 +16,14 @@ while [ "$i" -lt "$N" ]; do
         fi
         sleep 5
     done
-    if [ "$ok" -ne 1 ]; then echo "scn-pvc-powercap: device $i did not take $LIMIT W (reads '${got:-nothing}')" >&2; exit 1; fi
+    if [ "$ok" -ne 1 ]; then
+        if ! xpu-smi discovery -d "$i" >/dev/null 2>&1; then
+            echo "scn-pvc-powercap: device $i is missing from xpu-smi ($N cards on the PCI bus); check that i915 bound every card" >&2
+        else
+            echo "scn-pvc-powercap: device $i did not take $LIMIT W (reads '${got:-nothing}')" >&2
+        fi
+        exit 1
+    fi
     echo "scn-pvc-powercap: device $i power limit $got W"
     i=$((i + 1))
 done

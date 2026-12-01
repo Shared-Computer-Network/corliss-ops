@@ -32,6 +32,7 @@ only re-verifies.
 | Install `mokutil` and `pciutils` | `apt` | To read Secure Boot, and `setpci`/`lspci` for `scn-pvc-init`. |
 | Fail if Secure Boot is enabled | `assert` | The driver is built on the node, so it's unsigned. A Proxmox VM on OVMF with pre-enrolled keys boots with Secure Boot on. |
 | Never offer a release upgrade | `lineinfile` (`Prompt=never`) | 26.04 would replace the 6.8 kernel the whole stack depends on. |
+| Clear a cached release-upgrade offer | `copy` (empty `release-upgrade-available`) | The login banner shows a cached check for up to a day, so one made before `Prompt=never` still offers 26.04. With `Prompt=never` the next check writes it empty anyway. |
 | **1.** Install the pinned kernel and its fallback | `apt` | Image, headers, modules and modules-extra for `xpu_kernel` and `xpu_fallback_kernel`. |
 | Point GRUB at the pin, with the required cmdline | `lineinfile` + `update-grub` | `GRUB_DEFAULT` by title, `GRUB_CMDLINE_LINUX_DEFAULT` = `xpu_kernel_cmdline`, a visible 10 s menu so the fallback can be picked at the console. |
 | Boot into the pinned kernel | `reboot` | Only when the running kernel isn't the pin or the cmdline lacks a required parameter. |
@@ -74,9 +75,14 @@ Each is a blueprint default from Q01; a node overrides it in its inventory entry
 - **On bare metal:** the board settings in its vault note (Above 4G decoding
   and Re-Size BAR on, SR-IOV off on the Tyan), cards in CPU-attached x16 slots,
   cooling fitted before power-on.
-- **In a VM:** the cards passed through whole, and the VM's 64-bit MMIO window
-  large enough for their BARs. Both are the hypervisor's job, outside
-  corliss-ops (ADR-0014).
+- **In a VM:** the cards passed through whole, every card holding its BARs on
+  the host, and the VM's 64-bit MMIO window large enough for them. All three
+  are the hypervisor's job, outside corliss-ops (ADR-0014). On a Proxmox host
+  that means `pci=realloc=off` on the host's own kernel cmdline too: without
+  it the host kernel tries to fit each card's SR-IOV VF BARs (about 504G),
+  fails, and in reallocating leaves some cards with no BARs at all. vfio-pci
+  passes that through, so the guest sees those cards with no Regions and i915
+  never probes them. Q02 lost two of four cards this way.
 
 ## Verify
 
@@ -90,7 +96,7 @@ On the node, the runbook's checks:
 
 ```bash
 cat /proc/cmdline                                    # contains pci=realloc=off
-journalctl -b -u scn-pvc-init -u scn-pvc-powercap    # "10-bit tags cleared", "power limit N W" per card
+journalctl -b -t scn-pvc-init -t scn-pvc-powercap    # "10-bit tags cleared", "power limit N W" per card
 sudo lspci -d 8086:0bda -vvv | grep DevCtl2:         # 10BitTagReq- on every card
 sudo xpu-smi discovery                               # every card listed
 ```
@@ -106,10 +112,14 @@ that isn't config yet.
   the role installs those and the health check fails a node that drifts. If
   Intel's repo stops carrying one, the install fails rather than taking a
   newer build. Moving on is a change to that file, tried on one node first.
-- **Untested in a VM.** Q02A is the first. In particular, whether the guest's
-  `setpci` write to the card's DevCtl2 reaches the device through the
-  passthrough is unproven. If it doesn't, `scn-pvc-init` refuses to load the
-  driver (it fails safe), and the fix would move to the Proxmox host.
+- **Proven in a VM on Q02A** (2026-11-30, four cards): the guest's `setpci`
+  write to DevCtl2 reaches the cards through passthrough, so `scn-pvc-init`
+  works unchanged in a guest. The only host-side need found is the host
+  cmdline above.
+- **The verify step reads the journal by identifier** (`-t scn-pvc-init -t
+  scn-pvc-powercap`), not by unit: `xpu-smi` writes binary `xpumcli_audit`
+  entries under the powercap unit, and Ansible refuses command output that
+  isn't valid UTF-8.
 - **Fans and thermal limits are outside the node** on a QuadBox: Q01's
   `fan` script drives the board's IPMI. Run the fans at full before any load.
   An automatic, workload-independent thermal guard is still open (Max 1100
