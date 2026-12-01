@@ -9,19 +9,28 @@
 # A node is a VM when its config records a vmid on this cluster's Proxmox host
 # (proxmox_node_name). Bare-metal nodes have none and are skipped. Every VM
 # setting corliss-ops owns is a task here, so a new one is a new task, not a
-# new command. Today that is the QEMU guest agent:
+# new command. Today that is the QEMU guest agent and the shared model drive:
 #
 #   1. In the guest: qemu-guest-agent installed, and running once its device
 #      exists. A guest that fails here leaves the play, so step 2 never runs
 #      for it: an agent enabled on the VM with nothing answering in the guest
 #      stalls backups and shutdowns waiting for it.
 #   2. On the VM, over the API: agent enabled, with fstrim on cloned disks.
-#   3. Report. The agent's virtio-serial device only appears when the QEMU
-#      process starts again, so a running VM holds the change as pending until
-#      someone shuts it down and starts it from Proxmox (a reboot inside the
-#      guest is not enough). This play never stops, restarts or reboots a VM;
-#      it says which ones need it. Run it again after that to verify: the
-#      agent then answers a ping.
+#      If the host has a directory mapping named `models` (vm_model_share),
+#      it is attached as virtiofs0. The mapping is the host's build, like
+#      passthrough: its existence is the switch, so a host without one is
+#      left alone.
+#   3. In the guest: the share in fstab at llama_model_dir (/opt/models),
+#      read-write, nofail, and mounted once the VM runs with it, so
+#      inference.yml can fetch models onto it. Models can be downloaded again,
+#      so the share is not backed up.
+#   4. Report. The agent's virtio-serial device and the virtiofs device only
+#      appear when the QEMU process starts again, so a running VM holds the
+#      changes as pending until someone shuts it down and starts it from
+#      Proxmox (a reboot inside the guest is not enough). This play never
+#      stops, restarts or reboots a VM; it says which ones need it. Run it
+#      again after that to verify: the agent answers a ping and the share is
+#      mounted.
 #
 # Guests are reached as the `ansible` user, like inference.yml. The VM side
 # goes through the API with the vault token, delegated to CT 100, which has no
@@ -34,6 +43,8 @@
   gather_facts: false
   vars:
     vm_agent: "enabled=1,fstrim_cloned_disks=1"
+    vm_model_share: models
+    vm_model_mount: "{{ llama_model_dir | default('/opt/models') }}"
     _api_auth: >-
       PVEAPIToken={{ proxmox_api_user }}!{{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}
     _api_vm: >-
@@ -122,7 +133,49 @@
       delegate_to: localhost
       become: false
 
-    # --- 3. Report ------------------------------------------------------------
+    # Listing needs Mapping.Audit, which bootstrap.sh grants; attaching needs
+    # Mapping.Use. A mapping's entries are per Proxmox node, so one with no
+    # entry for this node can't serve the VM.
+    - name: Read the host's directory mappings
+      ansible.builtin.uri:
+        url: "https://{{ proxmox_api_host }}:8006/api2/json/cluster/mapping/dir"
+        headers:
+          Authorization: "{{ _api_auth }}"
+        validate_certs: false
+      register: dir_maps
+      no_log: true
+      delegate_to: localhost
+      become: false
+
+    - name: Note whether the host has the model share
+      ansible.builtin.set_fact:
+        share_on_host: >-
+          {{ dir_maps.json.data | selectattr('id', 'equalto', vm_model_share)
+             | map(attribute='map') | flatten
+             | select('search', '(^|,)node=' ~ proxmox_node_name ~ '(,|$)') | list | length > 0 }}
+
+    # virtiofs0 may read "models" or "dirid=models,cache=...": compare the id.
+    - name: Attach the model share to the VM
+      ansible.builtin.uri:
+        url: "{{ _api_vm }}/config"
+        method: PUT
+        headers:
+          Authorization: "{{ _api_auth }}"
+        body_format: form-urlencoded
+        body:
+          virtiofs0: "{{ vm_model_share }}"
+        validate_certs: false
+      register: share_set
+      changed_when: true
+      when:
+        - share_on_host | bool
+        - (vm_next.proxmox_vms[0].config.virtiofs0 | default('')).split(',')[0]
+          | regex_replace('^dirid=', '') != vm_model_share
+      no_log: true
+      delegate_to: localhost
+      become: false
+
+    # --- 3. The share in the guest, then 4. Report ---------------------------
     # Read after the change: a stopped VM takes it at once, a running one keeps
     # its old value here until its QEMU process starts again.
     - name: Read the VM's running config
@@ -139,6 +192,25 @@
       register: vm_now
       delegate_to: localhost
       become: false
+
+    - name: Note whether the VM runs with the share
+      ansible.builtin.set_fact:
+        share_running: >-
+          {{ (vm_now.proxmox_vms[0].config.virtiofs0 | default('')).split(',')[0]
+             | regex_replace('^dirid=', '') == vm_model_share }}
+
+    # The fstab line goes in first, nofail so a boot without the device still
+    # comes up. Mounting waits until the QEMU process has the device; until
+    # then the tag doesn't exist in the guest and mount would fail.
+    - name: Put the model share in fstab, mounted once the VM has it
+      ansible.posix.mount:
+        src: "{{ vm_model_share }}"
+        path: "{{ vm_model_mount }}"
+        fstype: virtiofs
+        opts: defaults,nofail
+        state: "{{ 'mounted' if share_running | bool else 'present' }}"
+      register: share_mount
+      when: share_on_host | bool
 
     # Needs VM.GuestAgent.Audit, which bootstrap.sh grants. The module has no
     # ping, so
@@ -165,8 +237,15 @@
           - "guest  qemu-guest-agent installed{{ ', running' if agent_port.stat.exists else ', its port appears after the power-cycle' }}"
           - "vm     agent {{ vm_agent }}{{ ' (set this run)' if agent_set is changed else '' }}"
           - >-
+            share  {{ ('virtiofs0 ' ~ vm_model_share ~ (' (set this run)' if share_set is changed else '')
+                       ~ (', mounted at ' ~ vm_model_mount if share_running | bool
+                          else ', mounts at ' ~ vm_model_mount ~ ' after the power-cycle'))
+                      if share_on_host | bool
+                      else 'none (no ' ~ vm_model_share ~ ' directory mapping for ' ~ proxmox_node_name ~ ')' }}
+          - >-
             {{ 'NEEDS  a full shutdown and start from Proxmox (a reboot inside the guest is not enough)'
                if vm_now.proxmox_vms[0].config.agent | default('') != vm_agent
+                  or (share_on_host | bool and not share_running | bool)
                else 'ready  nothing pending' }}
           - >-
             ping   {{ 'ok' if agent_ping.status | default(0) == 200

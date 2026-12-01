@@ -28,7 +28,10 @@ on the remaining service CTs:
   `reboot` inside the guest keeps the same QEMU process. Until then
   `qemu-guest-agent.service` is inactive with an unmet condition, which is
   normal, and `systemctl enable` reports it as `static` because udev starts
-  it. `node-vm.yml` reports which VMs still need the cycle; see
+  it. The model share's virtiofs device works the same way: until the cycle
+  the `models` tag doesn't exist in the guest, so `node-vm.yml` writes the
+  fstab line (`nofail`) and mounts only on the run after. `node-vm.yml`
+  reports which VMs still need the cycle; see
   [Inference nodes](README.md#inference-nodes).
 
 - **`[WARNING]: GetObjectTagging is not implemented by your storage provider`

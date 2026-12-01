@@ -19,7 +19,7 @@
 #                                                   #   the next inference.yml run
 #   node-config nonint configure-vm q02a 201        # record the node's VMID on this
 #                                                   #   Proxmox host, then configure the
-#                                                   #   VM (guest agent); VMID optional
+#                                                   #   VM (guest agent, model share); VMID optional
 #                                                   #   once recorded. Never restarts it
 #   node-config nonint remove q02b                  # drop the node's config; its facts
 #                                                   #   history stays
@@ -428,6 +428,7 @@ do_vm_menu() {
     vmid="$(ask "Configure a VM" "VMID of $name on this Proxmox host.
 
 Installs the QEMU guest agent in the guest, then enables it on the VM.
+Attaches the host's models share, if it has one, at /opt/models.
 The VM is never restarted: if it needs a full shutdown and start from
 Proxmox, the summary says so. Run this again afterwards to check it." "$vmid")" || return 0
     valid_vmid "$vmid" && break
@@ -483,7 +484,7 @@ interactive() {
       "3 Nodes" " Each node's config and last facts" \
       "4 Health Check" " Check every node against its config" \
       "5 Collect Facts" " Record every node's facts again" \
-      "6 Configure a VM" " A VM node's settings: the guest agent" \
+      "6 Configure a VM" " A VM node's settings: guest agent, model share" \
       "7 Power Limit" " Watts per card on an Intel Max node" \
       "8 Remove a Node" " Drop a node's config" \
       3>&1 1>&2 2>&3)" || exit 0

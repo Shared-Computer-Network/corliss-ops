@@ -301,12 +301,13 @@ VAULT_PASS=""
 ROLE=ZaiProvision
 
 # Dedicated role: LXC lifecycle + storage, plus VM.GuestAgent.Audit for
-# node-vm.yml's guest agent ping. That name is PVE 9's; PVE 8 rejects it, so
+# node-vm.yml's guest agent ping and Mapping.Audit + Mapping.Use for it to
+# find and attach the model share. That name is PVE 9's; PVE 8 rejects it, so
 # this fails loudly on an 8.x host, which this repo doesn't support. Asserted
 # on every run, outside the token guard below, so rerunning this script widens
 # the role on a host bootstrapped before a privilege was added, without
 # re-minting the token. Add a privilege here, never by hand with pveum.
-ROLE_PRIVS="VM.Allocate,VM.Clone,VM.Config.Disk,VM.Config.CPU,VM.Config.Memory,VM.Config.Network,VM.Config.Options,VM.PowerMgmt,VM.Audit,VM.GuestAgent.Audit,Datastore.AllocateSpace,Datastore.AllocateTemplate,Datastore.Audit,Sys.Audit,Sys.Modify,SDN.Use,Pool.Allocate"
+ROLE_PRIVS="VM.Allocate,VM.Clone,VM.Config.Disk,VM.Config.CPU,VM.Config.Memory,VM.Config.Network,VM.Config.Options,VM.PowerMgmt,VM.Audit,VM.GuestAgent.Audit,Mapping.Audit,Mapping.Use,Datastore.AllocateSpace,Datastore.AllocateTemplate,Datastore.Audit,Sys.Audit,Sys.Modify,SDN.Use,Pool.Allocate"
 command -v jq >/dev/null 2>&1 || $APT install jq
 if pveum role list --output-format json | jq -e --arg r "$ROLE" 'any(.[]; .roleid == $r)' >/dev/null; then
   pveum role modify "$ROLE" --privs "$ROLE_PRIVS"

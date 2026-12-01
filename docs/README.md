@@ -81,7 +81,9 @@ What it does, in order (each phase prints a numbered banner):
    The role's privileges are one list in the script, set on every run, so a
    rerun brings an older host's role up to date without minting a new token.
    The list includes `VM.GuestAgent.Audit`, which `node-vm.yml` pings the
-   guest agent with. It is a Proxmox VE 9 name, so bootstrap fails on 8.x.
+   guest agent with, and `Mapping.Audit` and `Mapping.Use`, which it finds
+   and attaches the model share with. `VM.GuestAgent.Audit` is a Proxmox VE 9
+   name, so bootstrap fails on 8.x.
 11. **Record the Proxmox node name** — capture the host's `hostname` into CT 100's
    runtime inventory (`proxmox_node_name`, via `set-node.yml`) so `provision.yml`
    targets the right node. Nothing about the node is committed.
@@ -437,6 +439,17 @@ answers a ping and nothing is pending. The ping needs the token's agent
 privilege, which `bootstrap.sh` adds (rerun it on a host bootstrapped
 earlier; it widens the role without re-minting the token).
 
+It also attaches the **shared model drive**. If the Proxmox host has a
+directory mapping named `models` with an entry for this node, the play sets
+`virtiofs0: models` on the VM and puts the share in the guest's fstab at
+`llama_model_dir` (`/opt/models`), read-write and `nofail`, so `inference.yml`
+can fetch models onto it. The disks, the pool and the mapping are the host's
+build, like passthrough: corliss-ops doesn't create them, and a host without
+the mapping is left alone (the Summary says so). The device appears with the
+same full shutdown and start as the agent; the next run mounts it. Models can
+be downloaded again, so the share is not backed up. Attaching needs the
+token's `Mapping.Audit` and `Mapping.Use`, which a `bootstrap.sh` rerun adds.
+
 Each node can report to the cluster's monitor through an agent installed by a
 script CT 100 prints (`scn-config nonint print-monitor-agent-install <name>`);
 see [Using the system monitor](monitoring.md#adding-a-machine).
@@ -475,7 +488,7 @@ Prepare.
 | `enroll-inference-node.yml` | CT 100 (local) | Record an inference node's config in the runtime inventory, in its vendor group, or drop it (`-e state=absent`). Records only (the engine behind `node-config`'s Register and Remove; [ADR-0014](decisions/0014-node-config.md)) |
 | `node-facts.yml`      | CT 100 → SSH   | Read-only: record each inference node's OS, kernel, held packages, GPUs, driver view, failed units and serving state against its config and `ops_version`, in `/var/lib/corliss-ops/nodes/<node>/` (the engine behind `node-config`'s Register and Collect Facts) |
 | `node-health.yml`     | CT 100 → SSH   | Record the facts, then check each node against its config (GPU count on the bus and in the driver, failed units, serving `/health`); writes `health.json` and fails a node that misses a check (the engine behind `node-config`'s Health Check) |
-| `node-vm.yml`         | CT 100 → SSH + API | For each node with a recorded `vmid`: install the QEMU guest agent in the guest, then enable it on the VM over the API, and report which VMs need a full shutdown and start, and whether the agent answers. Never restarts a VM. Every VM-level setting goes here (the engine behind `node-config`'s Configure a VM) |
+| `node-vm.yml`         | CT 100 → SSH + API | For each node with a recorded `vmid`: install the QEMU guest agent in the guest, then enable it on the VM over the API; attach the host's `models` directory mapping as virtiofs and mount it at `/opt/models`; report which VMs need a full shutdown and start, whether the agent answers and whether the share is mounted. Never restarts a VM. Every VM-level setting goes here (the engine behind `node-config`'s Configure a VM) |
 | `inference.yml`       | CT 100 → SSH   | Configure the inference nodes, one play per vendor group, each starting with key-only SSH: `nvidia_nodes` get `nvidia_cuda` + `llama_server`, `intel_xpu_nodes` get `intel_xpu` |
 | `add-github-user.yml` | CT 100 (local) + SSH | Create a human admin account from GitHub keys, with sudo, on CT 100 + inference nodes, and turn off password SSH there (#56) |
 | `backup.yml`          | CT 100 (local) | Install restic + a daily timer backing up control-node runtime state to the object store |
@@ -502,7 +515,7 @@ PATH when the control node is configured. The convention:
 | ------- | ---- | --------- |
 | `scn-config` | Menu-driven cluster configuration, in the order a new cluster needs it: configure the control node and check the API token, record the [cluster settings](#cluster-settings) (Proxmox host name, domain, membership registry, scn-chat admin key), assign each service its CTID ([Service CTID assignment](#service-ctid-assignment)), provision the assigned services in dependency order, manage the cluster's admins, set the outbound mail relay, set the [TLS mode](#cluster-tls-mode), rotate signing keys, choose which release scn-chat and Corliss deploy, and install the monitoring agents | [`assign.yml`](#playbooks), [`provision.yml`](#playbooks), [`admins.yml`](#playbooks), [`set-smtp.yml`](#playbooks), [`set-scn-chat-key.yml`](#playbooks), [`rotate-key.yml`](#playbooks), [`set-version.yml`](#playbooks), [`monitor-agent.yml`](#playbooks), and `site.yml`, `verify-proxmox.yml`, `set-domain.yml`, `set-handle-domain.yml`, `set-registry.yml`, `set-node.yml`, `set-tls.yml` |
 | `scn-config nonint <command>` | The same, scripted: `setup`; `show-proxmox-host`, `set-proxmox-host <name>`; `show-domain`, `set-domain <domain>`, `set-handle-domain <domain> [--no-cluster-domain]`, `clear-handle-domain`; `show-registry`, `set-registry <client_key\|service_did> <value>`; `show-ctid`, `assign-ctid <service> <ctid>`, `assign-ctid-defaults`; `show-admins`, `add-admin <handle-or-did> [--admit] [--tier T]`, `remove-admin <handle-or-did>`, `apply-admins [corliss] [pds] [beszel]` (gives the roster as it stands to everything that keeps a copy; all of them when none is named); `show-smtp`, `set-smtp` (URL on stdin), `clear-smtp`; `show-scn-chat-key`, `set-scn-chat-key` (key on stdin), `clear-scn-chat-key`; `show-tls`, `set-tls <acme\|none> [email]`; `set-alert-email <address>`, `clear-alert-email`; `apply-monitor-agents [host…]` (every host when none is named), `print-monitor-agent-install <machine>` (a root install script for an inference node, on stdout) | the same playbooks |
-| `node-config` | Menu-driven inference node configuration: print the block that prepares a new node, register a node (name, address, GPU vendor and count) and record its facts, list each node's config against its last facts, check every node against its config, collect facts again, configure a VM node's VM (guest agent), set an Intel Max node's power limit, remove a node. See [Inference nodes](#inference-nodes) and [ADR-0014](decisions/0014-node-config.md) | [`enroll-inference-node.yml`](#playbooks), [`node-facts.yml`](#playbooks), [`node-health.yml`](#playbooks), [`node-vm.yml`](#playbooks) |
+| `node-config` | Menu-driven inference node configuration: print the block that prepares a new node, register a node (name, address, GPU vendor and count) and record its facts, list each node's config against its last facts, check every node against its config, collect facts again, configure a VM node's VM (guest agent, model share), set an Intel Max node's power limit, remove a node. See [Inference nodes](#inference-nodes) and [ADR-0014](decisions/0014-node-config.md) | [`enroll-inference-node.yml`](#playbooks), [`node-facts.yml`](#playbooks), [`node-health.yml`](#playbooks), [`node-vm.yml`](#playbooks) |
 | `node-config nonint <command>` | The same, scripted: `print-node-prep`; `register <name> <address> <nvidia\|intel> [gpu_count]`; `show-nodes`; `health [node…]` and `collect-facts [node…]` (every node when none is named); `set-power-limit <name> <watts>`; `configure-vm <name> [vmid]` (records the VMID the first time, then runs `node-vm.yml` for that node); `remove <name>` | the same playbooks |
 | `zai-backup [run]` | Run the control-node backup (also the timer's `ExecStart`) | restic |
 | `zai-backup <restic subcmd>` | Ad-hoc query/restore against the repo (`snapshots`, `check`, `restore …`) | restic |
