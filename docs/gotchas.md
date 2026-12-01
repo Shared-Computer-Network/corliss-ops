@@ -21,6 +21,16 @@ on the remaining service CTs:
   (`proxmox_storage_contents_info`). A host that already holds an older build
   keeps using it; nothing forces a newer image under existing CTs.
 
+- **DKMS builds only for kernels whose headers are installed.** On q02b a
+  hand `apt full-upgrade` installed kernel 6.12.118 without booting it; the
+  `nvidia_cuda` role then installed headers for the running 117 only, DKMS
+  built the NVIDIA module for 117, and the role's reboot came up on 118 with
+  no module ("couldn't communicate with the NVIDIA driver", empty `lsmod` and
+  `dmesg`). `dkms status` shows the kernel it built for; compare it with
+  `uname -r`. The role installs `linux-headers-amd64` now, which follows
+  `linux-image-amd64`. On Ubuntu nodes `intel_xpu` avoids this differently:
+  it pins and holds one kernel.
+
 - **A guest reboot does not add the QEMU guest agent's device.** Enabling
   `agent` on a running VM leaves it pending: the virtio-serial port
   (`/dev/virtio-ports/org.qemu.guest_agent.0`) appears only when the QEMU

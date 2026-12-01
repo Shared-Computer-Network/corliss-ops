@@ -28,9 +28,13 @@
   pre_tasks:
     - name: Turn off password SSH logins
       ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/sshd_keys_only.yml"
+  # Tagged so the driver can be run alone (--tags nvidia_cuda), e.g. to repair
+  # it without touching the llama.cpp build.
   roles:
-    - nvidia_cuda
-    - llama_server
+    - role: nvidia_cuda
+      tags: nvidia_cuda
+    - role: llama_server
+      tags: llama_server
 
 - name: Configure Intel Max inference nodes
   hosts: intel_xpu_nodes
