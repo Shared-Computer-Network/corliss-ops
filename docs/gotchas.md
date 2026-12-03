@@ -498,7 +498,7 @@ Hard-won lessons provisioning **human accounts** (`add-github-user.yml`):
   `sshd_config.d/*.conf` at its top, in name order. Cloud and Ubuntu images
   ship `50-cloud-init.conf` with `PasswordAuthentication yes`, so a drop-in
   named `zai.conf` would be read after it and silently lose. Ours is
-  `00-corliss-ops.conf` ([#56](https://github.com/Z-Space-Society/corliss-ops/issues/56)).
+  `00-corliss-ops.conf` ([#56](https://github.com/Shared-Computer-Network/corliss-ops/issues/56)).
   `sshd -T | grep -i passwordauthentication` shows the value sshd actually
   uses.
 - **Never reload a socket-activated sshd.** Where `ssh.socket` owns port 22

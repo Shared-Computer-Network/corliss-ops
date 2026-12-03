@@ -6,7 +6,7 @@ Date: 2026-07-09
 > **The choice stands; one premise behind it does not.** Reason 1 below argues
 > partly from zai-auth being "the first feature of a broader control app this
 > repo is expected to grow." That expectation was reversed on 2026-08-11: the
-> app left this repo to become [Corliss](https://github.com/Z-Space-Society/Corliss),
+> app left this repo to become [Corliss](https://github.com/Shared-Computer-Network/corliss-web),
 > per [ADR-0006](0006-corliss-standalone-apex.md) here and the project vault's
 > rewritten ADR-002. Not-AIP is unchanged and still in force — the vault's
 > ADR-004 records the same rejection in current terms.

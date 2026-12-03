@@ -61,7 +61,7 @@ diff <(sudo cat ~jsayles/.ssh/authorized_keys) <(curl -s https://github.com/jsay
   `github.com/<user>`'s keys can SSH into CT 100 and every inference node as
   that user, and the keys are fetched live at each run, so a key added on
   GitHub lands at the next run. Removing a key on GitHub removes nothing here.
-  Password SSH is off ([#56](https://github.com/Z-Space-Society/corliss-ops/issues/56)):
+  Password SSH is off ([#56](https://github.com/Shared-Computer-Network/corliss-ops/issues/56)):
   `add-github-user.yml` ends by installing `tasks/sshd_keys_only.yml` on every
   host it touched, so the temp password only answers PAM's forced change and
   sudo, never an SSH login.

@@ -221,7 +221,7 @@
 
 # corliss runs AFTER postgres: its role creates the corliss role + database ON
 # the postgres CT (delegate_to: postgres), and clones the app source from
-# Z-Space-Society/Corliss at its pinned ref. A --limit corliss run still needs
+# Shared-Computer-Network/corliss-web at its pinned ref. A --limit corliss run still needs
 # postgres already provisioned.
 #
 # It also runs AFTER litellm, which is why litellm's play was moved above this

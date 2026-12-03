@@ -40,7 +40,7 @@ Base Proxmox has no git, so installing it is the one manual step (see
 
 ```bash
 apt-get update; apt-get install -y git   # 401s from the enterprise repo are expected; step 1 disables it
-git clone https://github.com/Z-Space-Society/corliss-ops.git /root/corliss-ops
+git clone https://github.com/Shared-Computer-Network/corliss-ops.git /root/corliss-ops
 /root/corliss-ops/host/bootstrap.sh
 # override the CT ID (default 100):
 # /root/corliss-ops/host/bootstrap.sh 199
@@ -562,7 +562,7 @@ the API token and has no SSH path to the host, so anything needing host accounts
 | [`object_store`](roles/object_store.md)    | `object-store` | Single-node Garage (S3-compatible) — the on-box backup target |
 | [`postgres`](roles/postgres.md)            | `postgres` | PostgreSQL 17 (Debian-native) — the internal database server |
 | [`redis`](roles/redis.md)                  | `redis`    | Redis (Debian-native) — the revocation store that lets Open WebUI invalidate an already-issued session JWT, so a corliss back-channel logout actually ends a chat session. **Once wired, an outage takes chat down and quietly turns revocation off** |
-| [`corliss`](roles/corliss.md)            | `corliss` | ATProto→OIDC login bridge (Django, venv) — Postgres-backed, cloned from [Z-Space-Society/Corliss](https://github.com/Z-Space-Society/Corliss) at a release tag (`latest` by default), fronted by Caddy at the **apex** domain; the sole identity provider for Open WebUI. Also serves the cluster console at `/manage/` — the cluster's only admin write surface since the `manage_console` SPA was deleted — reconciles its membership cache from the registry, and is where a non-member applies to join, the application written to the applicant's own PDS, never to the registry |
+| [`corliss`](roles/corliss.md)            | `corliss` | ATProto→OIDC login bridge (Django, venv) — Postgres-backed, cloned from [Shared-Computer-Network/corliss-web](https://github.com/Shared-Computer-Network/corliss-web) at a release tag (`latest` by default), fronted by Caddy at the **apex** domain; the sole identity provider for Open WebUI. Also serves the cluster console at `/manage/` — the cluster's only admin write surface since the `manage_console` SPA was deleted — reconciles its membership cache from the registry, and is where a non-member applies to join, the application written to the applicant's own PDS, never to the registry |
 | [`litellm`](roles/litellm.md)              | `litellm`  | LiteLLM proxy (venv) — OpenAI-compatible gateway, Postgres-backed; + an always-on CPU floor embedder (`nomic-embed-text`) |
 | [`open-webui`](roles/open-webui.md)        | `open-webui` | OpenWebUI chat UI (uv-managed Python 3.12 venv) — Postgres-backed, fronted by Caddy, talks to litellm for chat + RAG embeddings |
 | [`happyview`](roles/happyview.md)          | `happyview` | HappyView AT Protocol AppView platform (Rust binary, built from source) — Postgres-backed, fronted by Caddy |

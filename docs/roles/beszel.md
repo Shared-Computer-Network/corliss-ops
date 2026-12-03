@@ -25,7 +25,7 @@ land on it. Its public route also lets agents on machines outside the cluster
 dial in.
 
 Admins sign in through Corliss (step 4,
-[Corliss#25](https://github.com/Z-Space-Society/Corliss/issues/25)): the hub is
+[Corliss#25](https://github.com/Shared-Computer-Network/corliss-web/issues/25)): the hub is
 Corliss's second confidential OIDC client, and Corliss refuses anyone who is
 not on the admin roster. Password login stays on beside it, as the
 Ansible-owned admin below: a backup for when Corliss is down, kept by choice.

@@ -255,4 +255,4 @@ not have.
 > state on a cluster or read by another repo, so renaming it changes a live
 > box (a changed secret path mints a new password the database does not
 > know). What the rest of the rename would take is scoped in
-> [#107](https://github.com/Z-Space-Society/corliss-ops/issues/107).
+> [#107](https://github.com/Shared-Computer-Network/corliss-ops/issues/107).

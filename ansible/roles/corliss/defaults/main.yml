@@ -3,7 +3,7 @@
 # vmbr1; reached from the LAN only through the Caddy edge, fronted like
 # litellm/open-webui/happyview.
 #
-# The app lives in its own repo (Z-Space-Society/Corliss) and is cloned onto
+# The app lives in its own repo (Shared-Computer-Network/corliss-web) and is cloned onto
 # the CT at a pinned ref, like every other role installs a pinned release —
 # it used to be a sub-app of this repo, rsync'd off the control node's own
 # checkout. See docs/decisions/0006-corliss-standalone-apex.md.
@@ -23,7 +23,7 @@
 # NOTE: unrelated to the `version` field in the app's pyproject.toml. That is
 # package metadata, unread by anything (Corliss sets `package = false`); this is
 # the git ref ansible.builtin.git checks out.
-corliss_repo_url: https://github.com/Z-Space-Society/Corliss.git
+corliss_repo_url: https://github.com/Shared-Computer-Network/corliss-web.git
 # v0.6.1 makes v0.6.0 actually do its job. v0.6.0 decided who to send a
 # logout_token to by reading its own OidcSession rows — which only start existing
 # at the first token redemption AFTER it deploys, so on deploy day there are none

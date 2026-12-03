@@ -113,7 +113,7 @@ in its role doc, as `scn_notes` does.
 
 ## 5. Health check in Corliss
 
-In the [Corliss](https://github.com/Z-Space-Society/Corliss) repo,
+In the [Corliss](https://github.com/Shared-Computer-Network/corliss-web) repo,
 `corliss/health.py`:
 
 - Write a probe function that asks the service itself whether it is up, over

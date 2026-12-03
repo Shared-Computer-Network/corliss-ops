@@ -54,7 +54,7 @@ on the box, `0600`, no manual entry required.
   every machine, the Proxmox hosts included. On CT 100 and the inference nodes,
   `tasks/sshd_keys_only.yml` turns password SSH off for every account; the
   human admins' sudo accounts (`github_user`) keep a password only for sudo
-  ([#56](https://github.com/Z-Space-Society/corliss-ops/issues/56)).
+  ([#56](https://github.com/Shared-Computer-Network/corliss-ops/issues/56)).
 
 ## What the cluster trusts outside itself
 

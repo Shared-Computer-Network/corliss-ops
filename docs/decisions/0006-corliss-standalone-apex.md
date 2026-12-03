@@ -28,7 +28,7 @@ precisely why all three changes land together now rather than separately later.
 
 ## Decision
 
-**1. The app is extracted to [`Z-Space-Society/Corliss`](https://github.com/Z-Space-Society/Corliss)** —
+**1. The app is extracted to [`Shared-Computer-Network/corliss-web`](https://github.com/Shared-Computer-Network/corliss-web)** —
 public, fresh history (pre-extraction history stays in this repo). Renamed
 Corliss; the `zai-auth` name doesn't travel outside this cluster.
 

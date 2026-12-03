@@ -22,7 +22,7 @@ itself from this repo.
 
    ```bash
    apt-get update; apt-get install -y git   # 401s from the enterprise repo are expected; the bootstrap disables it
-   git clone https://github.com/Z-Space-Society/corliss-ops.git /root/corliss-ops
+   git clone https://github.com/Shared-Computer-Network/corliss-ops.git /root/corliss-ops
    /root/corliss-ops/host/bootstrap.sh
    ```
 
@@ -263,7 +263,7 @@ architecture, networking, and a note for every role.
 - `bin/`: operator commands run on CT 100 (`scn-config`, `zai-backup`, `zai-autodeploy`, `zai-litellm-key`)
 
 No application source lives here. The control app (ATProto-handle login, OIDC
-for Open WebUI) is [Z-Space-Society/Corliss](https://github.com/Z-Space-Society/Corliss);
+for Open WebUI) is [Shared-Computer-Network/corliss-web](https://github.com/Shared-Computer-Network/corliss-web);
 the `corliss` role clones it onto its CT at a release tag, `latest` by default
 in [`defaults/main.yml`](ansible/roles/corliss/defaults/main.yml), which the
 autodeploy timer follows. See
