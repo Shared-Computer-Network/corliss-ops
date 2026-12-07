@@ -33,14 +33,14 @@ on the box, `0600`, no manual entry required.
   login, no passwords.
 - **API auth**: the Proxmox API token is scoped to a dedicated `ZaiProvision`
   role (`ansible@pve`), not `root@pam`. Its privileges are one list in
-  `host/bootstrap.sh`, set on every run, so widening it is a reviewed change to
+  `ansible/files/bootstrap-host.sh`, set on every run, so widening it is a reviewed change to
   that list, never a hand `pveum` edit. Reading a VM's guest agent
   (`VM.GuestAgent.Audit`) is on it for `node-vm.yml`'s ping; nothing executes
   commands in a guest through the agent.
 - **Host key checking**: `ansible.cfg` uses trust-on-first-use
   (`StrictHostKeyChecking=accept-new`) with a pinned `known_hosts`, not
   `host_key_checking=False`.
-- **Secrets never touch process argv**: `host/bootstrap.sh` pipes secrets over
+- **Secrets never touch process argv**: `ansible/files/bootstrap-host.sh` pipes secrets over
   stdin into `pct exec`, since command-line arguments are readable via
   `/proc/<pid>/cmdline` for the life of the process.
 - **Internal-only network**: the control node and all service containers
@@ -52,17 +52,24 @@ on the box, `0600`, no manual entry required.
   relay's `/internal/*`, and the Beszel hub's superuser surfaces.
 - **SSH logins**: key-only everywhere Ansible reaches. Root is key-only on
   every machine, the Proxmox hosts included. On CT 100 and the inference nodes,
-  `tasks/sshd_keys_only.yml` turns password SSH off for every account; the
-  human admins' sudo accounts (`github_user`) keep a password only for sudo
-  ([#56](https://github.com/Shared-Computer-Network/corliss-ops/issues/56)).
+  `tasks/sshd_keys_only.yml` turns password SSH off for every account
+  ([#56](https://github.com/Shared-Computer-Network/corliss-ops/issues/56));
+  on the Proxmox hosts, `host-config init` does
+  (`/etc/ssh/sshd_config.d/00-no-password.conf`).
+- **Admins**: a person's account exists only on the Proxmox host, with no
+  password. They log in with their SSH key, and sudo is approved by the same
+  key through their forwarded agent (`libpam-ssh-agent-auth`); each key
+  approves sudo only for its own account once the shared key file is retired.
+  Keys are added by pasting, after the fingerprint is read back on a call
+  (`host-config`, [ADR-0015](docs/decisions/0015-host-config.md)).
 
 ## What the cluster trusts outside itself
 
 - **GitHub.** The zai-ops checkout on CT 100 runs as root there and on every
   CT once pulled; the autodeploy timer deploys the newest `vX.Y.Z` tag of
-  Corliss and scn-chat within five minutes; `github_user` fetches admins' SSH
-  keys from `https://github.com/<user>.keys` at each run. So whoever can push a
-  tag or a key to those accounts and repos can reach production. Nothing on
+  Corliss and scn-chat within five minutes. So whoever can push a tag to
+  those repos can reach production. (Admins' SSH keys no longer come from
+  GitHub: they are pasted and checked on a call.) Nothing on
   GitHub restricts that today
   ([#55](https://github.com/Z-Space-Society/zai-ops/issues/55)).
 - **Package sources.** Debian (and backports for Caddy), PyPI, npm and
@@ -94,7 +101,7 @@ operational switch:
 2. Run Ansible interactively with `--ask-vault-pass`; keep the password only
    in a password manager (never written to disk on the control node).
 
-`bootstrap.sh` already prints the vault password once, for off-box backup, so
+`bootstrap-host.sh` already prints the vault password once, for off-box backup, so
 this mode has no bootstrap-side dependency.
 
 ## Reporting a vulnerability

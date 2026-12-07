@@ -12,7 +12,7 @@ role only installs restic, renders the secret env, and wires up the systemd time
 ## Purpose
 
 Full recovery is meant to be **repo + restored state**: reflash, run
-`bootstrap.sh`, restore the runtime state, re-run Ansible. This role backs up
+`bootstrap-host.sh`, restore the runtime state, re-run Ansible. This role backs up
 that state so the "restore" half exists:
 
 | Path | Why it can't be rebuilt |

@@ -41,7 +41,7 @@ well-known control node.
 - Collections: `community.general` (`locale_gen`).
 - Pins layered on the distro set via
   [`ansible/requirements.yml`](../../ansible/requirements.yml) (`community.proxmox
-  >=1.6.0`). Seeded by `bootstrap.sh` and re-asserted here, so `provision.yml` runs
+  >=1.6.0`). Seeded by `bootstrap-host.sh` and re-asserted here, so `provision.yml` runs
   against the pinned collection — not the bundled 1.3.0 — even before `site.yml`.
 - Outbound internet (NAT via the host) to reach Ansible Galaxy on first install.
 - Assumes the bootstrap has already run (locale fixed, repo cloned, vault

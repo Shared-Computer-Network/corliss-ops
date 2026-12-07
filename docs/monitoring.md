@@ -26,7 +26,7 @@ There is one row per machine:
 | --- | ------- | ------------------------ |
 | `proxy`, `postgres`, … `beszel` | each service container | automatically, when the container is provisioned |
 | `control` | CT 100, the control node | Monitoring Agents in `scn-config` |
-| the Proxmox host's name (`heron`) | the Proxmox host | `host/install-monitor-agent.sh` |
+| the Proxmox host's name (`heron`) | the Proxmox host | `host-config nonint install-monitor-agent` |
 | `salmon`, `orca`, … | the inference nodes | a script printed on CT 100, run on the node |
 
 ## Signing in
@@ -146,7 +146,7 @@ each way also gives the machine its alerts.
 
   ```sh
   git -C /root/corliss-ops pull
-  /root/corliss-ops/host/install-monitor-agent.sh        # add the control node's CTID if it isn't 100
+  host-config nonint install-monitor-agent    # add the control node's CTID if it isn't 100
   ```
 
   It reads what it needs from CT 100, ends with `connected to …`, and puts the
@@ -177,7 +177,7 @@ the machine comes back on its own.
 
 | After | Do |
 | ----- | -- |
-| a `beszel_version` bump (a PR that changes it and the two checksums) | provision `beszel`, run Monitoring Agents, re-run `host/install-monitor-agent.sh` on the host, and print and run a new script on each inference node |
+| a `beszel_version` bump (a PR that changes it and the two checksums) | provision `beszel`, run Monitoring Agents, re-run `host-config nonint install-monitor-agent` on the host, and print and run a new script on each inference node |
 | a hub rebuild | run Monitoring Agents. The agents come back on their own, and this run puts their alerts back. The metrics history is gone |
 | a CT 100 rebuild | run Monitoring Agents, which reinstalls CT 100's own agent |
 | a container rebuild | nothing: provisioning reinstalls its agent, and it returns to its old row with its history |

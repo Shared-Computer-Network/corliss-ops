@@ -11,7 +11,7 @@ monitor](../monitoring.md).
 
 - **Source:** [`ansible/roles/monitor_agent/`](../../ansible/roles/monitor_agent/)
 - **Applied by:** [`monitor-agent.yml`](../../ansible/monitor-agent.yml) (`hosts: service_containers:control_node`), which [`provision.yml`](../../ansible/provision.yml) imports after the hub's play. `scn-config`'s **Monitoring Agents** runs it on its own
-- **Target:** CT 100 (in place) and every service CT, over SSH. The Proxmox host and the inference nodes get the same agent from [`host/install-monitor-agent.sh`](../../host/install-monitor-agent.sh) (below)
+- **Target:** CT 100 (in place) and every service CT, over SSH. The Proxmox host and the inference nodes get the same agent from [`ansible/files/install-monitor-agent.sh`](../../ansible/files/install-monitor-agent.sh) (below)
 - **Tracking:** [zai-ops#3](https://github.com/Z-Space-Society/zai-ops/issues/3), steps 3 and 6 of six
 
 ## Purpose
@@ -109,11 +109,11 @@ In [`defaults/main.yml`](../../ansible/roles/monitor_agent/defaults/main.yml):
 ## The Proxmox host
 
 The host isn't an Ansible target, so it runs
-[`host/install-monitor-agent.sh`](../../host/install-monitor-agent.sh) from its
-own clone (step 6):
+[`ansible/files/install-monitor-agent.sh`](../../ansible/files/install-monitor-agent.sh) from its
+own clone (step 6), through host-config (Monitoring Agent in its menu):
 
 ```sh
-/root/corliss-ops/host/install-monitor-agent.sh [control-ctid]   # default 100
+host-config nonint install-monitor-agent [control-ctid]   # default 100
 ```
 
 - **It reads CT 100's values as data and never runs anything CT 100 produces.**
@@ -146,7 +146,7 @@ scn-config nonint print-monitor-agent-install salmon > /root/salmon-agent.sh   #
 
 [`monitor-agent-install.yml`](../../ansible/monitor-agent-install.yml) writes it
 from `templates/monitor-agent-install.sh.j2`: a header with the inputs, then
-`host/install-monitor-agent.sh` unchanged, which reads them because the header
+`ansible/files/install-monitor-agent.sh` unchanged, which reads them because the header
 sets `MONITOR_AGENT_PRESET=1`. The header holds the hub URL, the token, the hub
 key, the pins, the name, and this role's unit and timer as rendered by Ansible,
 so there is still one copy of each.

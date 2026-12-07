@@ -20,6 +20,12 @@
 # is no re-run safety here by design.
 set -euo pipefail
 
+# Control node only: the host has this bin/ on PATH too (ADR-0015).
+if [ -d /etc/pve ]; then
+  echo "zai-litellm-key: this is the Proxmox host; it runs on the control node: pct enter 100" >&2
+  exit 1
+fi
+
 # Secrets + host-specific values: LITELLM_API_BASE, LITELLM_MASTER_KEY.
 # Root-only (0600), rendered by the litellm role — see ansible/roles/litellm/.
 source /etc/zai-litellm/admin.env

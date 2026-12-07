@@ -17,6 +17,12 @@
 # docs/decisions/0013-autodeploy-on-a-timer.md.
 set -euo pipefail
 
+# Control node only: the host has this bin/ on PATH too (ADR-0015).
+if [ -d /etc/pve ]; then
+  echo "zai-autodeploy: this is the Proxmox host; it runs on the control node: pct enter 100" >&2
+  exit 1
+fi
+
 # cd to the ansible dir so ansible.cfg (inventory, vault, the callback) loads.
 cd "$(dirname "$(readlink -f "$0")")/../ansible"
 

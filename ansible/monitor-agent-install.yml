@@ -5,7 +5,7 @@
 #   ansible-playbook monitor-agent-install.yml -e machine=salmon -e out=/root/salmon-agent.sh
 #
 # (`scn-config nonint print-monitor-agent-install salmon` runs this and prints
-# the script.) The script is host/install-monitor-agent.sh with its inputs in a
+# the script.) The script is ansible/files/install-monitor-agent.sh with its inputs in a
 # header: the hub's public URL, the agent token, the hub key's public half, the
 # version and checksum pins, and the role's unit and refresh timer as rendered
 # here, so there is one copy of each. Copy it to the machine, run it as root,
@@ -18,8 +18,8 @@
 # port (Ronchamp's :8443), the URL here has no port; no such cluster has an
 # inference node.
 #
-# The Proxmox host does not use this: it runs host/install-monitor-agent.sh
-# from its own clone and reads CT 100's values itself, so that nothing CT 100
+# The Proxmox host does not use this: it runs the same file through host-config
+# (nonint install-monitor-agent) from its own clone and reads CT 100's values itself, so that nothing CT 100
 # writes is ever run as host root.
 
 - name: Write an agent install script for a machine Ansible doesn't manage

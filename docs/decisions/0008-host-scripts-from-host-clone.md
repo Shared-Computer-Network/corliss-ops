@@ -3,6 +3,11 @@
 > Status: **Accepted** (2026-09-11). Replaces the "one host script, fetched with
 > curl" half of the bootstrap decision. Everything after CT 100 exists is
 > unchanged.
+>
+> **Superseded in part by [ADR-0015](0015-host-config.md) (2026-12-07).** The
+> host clone stays. The `host/` directory, the split between `bin/` and `host/`,
+> "not put on PATH", and `import-github-user.sh` are gone: the host's commands
+> are `bin/host-config`, on root's PATH there.
 
 ## Context
 
