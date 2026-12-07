@@ -986,7 +986,7 @@ $(fingerprints "$SHARED_KEYS")"; fi
   t0="$(date +%s)"
   for opt in "" -i; do
     [ -z "$opt" ] || [ "$(pam_targets | grep -c sudo-i)" -gt 0 ] || continue
-    echo "sudo -k; sudo $opt true  as $user — approve the prompt on your Mac…"
+    echo "sudo -k; sudo ${opt:+$opt }true  as $user — approve the prompt on your Mac…"
     if sudo_check "$user" "$sock" ${opt:+"$opt"}; then
       echo "  PASS  sudo ${opt:+$opt }by key"
     else
@@ -1001,8 +1001,8 @@ $(fingerprints "$SHARED_KEYS")"; fi
 }
 
 # --- Per-user key files: prove, then drop the shared file ---------------------------
-# Whether libpam-ssh-agent-auth expands %u in file= was not verified when this
-# was written. prove-peruser shows it on this host, with the per-user line
+# Debian 13's libpam-ssh-agent-auth 0.10.3-11 expands %u in file= (proven on
+# Ronchamp, 2026-12-07). prove-peruser shows it on a given host, with the per-user line
 # alone in sudo's stack: the admin's own file must approve them, and the same
 # key under another account's name must not. Everything is put back at the
 # end, and by a timer if this session dies first.
@@ -1039,12 +1039,14 @@ EOF
 
   echo "1. $KEYS_DIR/$user in place: sudo should pass. Approve the prompt…"
   if sudo_check "$user" "$sock"; then pos=pass; else pos=fail; fi
-  echo "   $pos"
+  if [ "$pos" = pass ]; then echo "   approved, as it should be"; else echo "   REFUSED: it should have been approved"; fi
   mv "$KEYS_DIR/$user" "$KEYS_DIR/$NEG_NAME"
-  echo "2. The same key as $KEYS_DIR/$NEG_NAME: sudo should be refused. Approve the prompt if one comes…"
+  # No file of theirs means the module has nothing to match, so it never asks
+  # the agent to sign: usually no Touch ID prompt at all.
+  echo "2. The same key as $KEYS_DIR/$NEG_NAME: sudo should be refused, usually with no prompt…"
   if sudo_check "$user" "$sock"; then neg=pass; else neg=fail; fi
   mv "$KEYS_DIR/$NEG_NAME" "$KEYS_DIR/$user"
-  echo "   $neg"
+  if [ "$neg" = fail ]; then echo "   refused, as it should be"; else echo "   APPROVED: it should have been refused"; fi
 
   restore_now
   pam_has_line "$PAM_SUDO" "$PERUSER_LINE" || die "the PAM file was not put back: restore it from $RUN_BACKUP now"
@@ -1061,12 +1063,12 @@ EOF
     echo "Next, when you are ready: host-config nonint drop-shared"
   else
     audit "prove-peruser FAILED for $user (libpam-ssh-agent-auth $version): own file $pos, other name $neg"
-    die "NOT proven (own file: $pos, should pass; other name: $neg, should fail). Keep the shared file."
+    die "NOT proven (own file: $([ "$pos" = pass ] && echo approved || echo refused), should be approved; other name: $([ "$neg" = pass ] && echo approved || echo refused), should be refused). Keep the shared file."
   fi
 }
 
 nonint_drop_shared() {
-  local user sock blob fp missing=() file
+  local user sock blob fp missing=() file opt
   parse_flags "$@"
   [ "${#ARGS[@]}" -le 1 ] || usage
   shared_live || die "$SHARED_KEYS is already retired: nothing to do"
@@ -1084,10 +1086,11 @@ nonint_drop_shared() {
   [ "${#missing[@]}" -eq 0 ] || die "these shared keys are in no per-user file, so they would stop approving sudo: ${missing[*]}. Add them (Add Admin), or run init to migrate them, first"
   cat <<EOF
 This takes $SHARED_KEYS out of sudo's PAM stack, so each key approves sudo
-only for its own account. Then sudo is checked as $user (a Touch ID prompt).
-If that fails, everything is put back at once.
+only for its own account. Then sudo is checked as $user (a Touch ID prompt for
+each of sudo and, if it has its own PAM stack, sudo -i). If a check fails,
+everything is put back at once.
 
-Run prove-peruser on this host first, or on Ronchamp with the same
+prove-peruser should have passed first, here or on a host with the same
 libpam-ssh-agent-auth version ($(dpkg-query -W -f '${Version}' libpam-ssh-agent-auth)).
 
 EOF
@@ -1098,11 +1101,15 @@ EOF
   backup "$SHARED_KEYS"
   arm_restore "${files[@]}"
   for file in "${files[@]}"; do pam_apply "$file" "$PERUSER_LINE"; done
-  echo "sudo -k; sudo true  as $user, per-user files only. Approve the prompt…"
-  if ! sudo_check "$user" "$sock"; then
-    restore_now
-    die "sudo by key failed without the shared file: the PAM files were put back. Run prove-peruser here"
-  fi
+  # Every PAM file just edited gets its own check: sudo-i is a separate stack.
+  for opt in "" -i; do
+    [ -z "$opt" ] || printf '%s\n' "${files[@]}" | grep -qx "$PAM_SUDO_I" || continue
+    echo "sudo -k; sudo ${opt:+$opt }true  as $user, per-user files only. Approve the prompt…"
+    if ! sudo_check "$user" "$sock" ${opt:+"$opt"}; then
+      restore_now
+      die "sudo ${opt:+$opt }by key failed without the shared file: the PAM files were put back. Run prove-peruser here"
+    fi
+  done
   disarm_restore
   rm -f "$SHARED_KEYS"
   audit "retired $SHARED_KEYS; sudo reads $KEYS_DIR/%u only"

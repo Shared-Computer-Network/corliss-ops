@@ -597,15 +597,22 @@ written; a pasted private key is refused and never echoed.
 
 **From the shared file to per-user files.** Heron and Ronchamp were set up by
 hand on 2026-12-07 with one shared key file, `/etc/security/sudo_keys`. `init`
-keeps it working behind the per-user line. Whether `libpam-ssh-agent-auth`
-expands `%u` in `file=` was not verified when host-config was written, so:
+keeps it working behind the per-user line until it is retired:
 
 1. `prove-peruser` (on Ronchamp first) arms a timer that restores everything
    in 10 minutes, then puts the per-user line alone in `/etc/pam.d/sudo`. It
    runs `sudo -k; sudo true` as the admin: it must pass with their own file,
    and fail with the same key under another name. Then it restores the files.
-2. `drop-shared` takes the shared line out, checks sudo by key at once (and
-   puts everything back if it fails), then removes the shared file.
+2. `drop-shared` takes the shared line out, checks `sudo` and (when it has its
+   own stack) `sudo -i` by key at once, puts everything back if either fails,
+   then removes the shared file.
+
+**Proven on Ronchamp, 2026-12-07:** `libpam-ssh-agent-auth` 0.10.3-11 expands
+`%u`. The admin's own file approved them, and with the same key filed under
+another name the module found no file, did not ask the agent to sign (so no
+Touch ID prompt), and refused. Debian 13's `/etc/pam.d/sudo-i` has its own
+auth stack, so `sudo -i` needs the same lines; `init` adds them. Ronchamp has
+retired its shared file.
 
 Fetching keys from each admin's PDS, pinning them, and revoking them by a sync
 timer is a follow-up (see the Admin Access spec).
