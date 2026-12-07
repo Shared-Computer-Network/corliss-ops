@@ -23,3 +23,11 @@ listen_addresses = '{{ postgres_listen_addresses }}'
 # scram-sha-256 is PG 17's default, but pin it so any role password set after this
 # is stored as SCRAM (must match the host scram rule in pg_hba.conf).
 password_encryption = scram-sha-256
+
+# TLS on the internal hop. Debian already turns this on, with the snakeoil
+# certificate its stock postgresql.conf names, and every client's default
+# sslmode=prefer takes it (verified 2026-12-07: all connections TLS 1.3). Pinned
+# here so a change of Debian default cannot quietly turn it off. Clients do not
+# check the certificate, so this is encryption on vmbr1, not authentication of
+# the server; pg_hba still accepts non-TLS (`host`, not `hostssl`).
+ssl = on
