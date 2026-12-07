@@ -14,5 +14,5 @@ MONITOR_AGENT_UNIT={{ lookup('ansible.builtin.template', playbook_dir ~ '/roles/
 MONITOR_AGENT_REFRESH_SERVICE={{ lookup('ansible.builtin.file', playbook_dir ~ '/roles/monitor_agent/files/apt-lists-refresh.service') | quote }}
 MONITOR_AGENT_REFRESH_TIMER={{ lookup('ansible.builtin.file', playbook_dir ~ '/roles/monitor_agent/files/apt-lists-refresh.timer') | quote }}
 
-# --- host/install-monitor-agent.sh, unchanged ------------------------------------
-{{ lookup('ansible.builtin.file', playbook_dir ~ '/../host/install-monitor-agent.sh') }}
+# --- ansible/files/install-monitor-agent.sh, unchanged ---------------------------
+{{ lookup('ansible.builtin.file', playbook_dir ~ '/files/install-monitor-agent.sh') }}

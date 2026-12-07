@@ -3,10 +3,10 @@
 # install-monitor-agent.sh: install or update the Beszel monitoring agent on a
 # machine Ansible doesn't manage (zai-ops#3, step 6). Run as root.
 #
-# On the Proxmox host, from the host's clone of corliss-ops:
+# On the Proxmox host, through host-config (ADR-0015):
 #
-#   /root/corliss-ops/host/install-monitor-agent.sh        # control node is CT 100
-#   /root/corliss-ops/host/install-monitor-agent.sh 199    # or another CTID
+#   host-config nonint install-monitor-agent        # control node is CT 100
+#   host-config nonint install-monitor-agent 199    # or another CTID
 #
 # On an inference node, run the copy CT 100 prints instead, which carries its
 # inputs in a header (MONITOR_AGENT_PRESET=1, below):
@@ -24,6 +24,10 @@
 # CT 100's checkout. Nothing CT 100 produces is ever run here: CT 100 has no
 # path into the host (ADR-0008), and running its output as host root would give
 # it one.
+#
+# Kept here, under ansible/files/, rather than folded into host-config, because
+# CT 100 also wraps this same file for inference nodes
+# (templates/monitor-agent-install.sh.j2).
 set -euo pipefail
 
 die() { echo "install-monitor-agent: $*" >&2; exit 1; }
@@ -54,7 +58,7 @@ else
   CTID="${1:-100}"
   command -v pct >/dev/null || die "no pct here: run this on the Proxmox host, or use the script CT 100 prints for other machines."
   pct status "$CTID" 2>/dev/null | grep -q running || die "CT $CTID is not running; pass the control node's CTID."
-  REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+  REPO="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
   ROLE="$REPO/ansible/roles/monitor_agent"
   ct() { pct exec "$CTID" -- "$@"; }
   # One value from a committed YAML file in CT 100's checkout, quotes dropped.
@@ -81,7 +85,7 @@ else
   # definition and not two. A placeholder left over means the template grew a
   # variable this list doesn't know.
   UNIT_TEXT=$(sed \
-    -e 's|{{ ansible_managed }}|Managed by zai-ops (host/install-monitor-agent.sh)|' \
+    -e 's|{{ ansible_managed }}|Managed by corliss-ops (ansible/files/install-monitor-agent.sh)|' \
     -e "s|{{ monitor_agent_user }}|$AGENT_USER|g" \
     -e "s|{{ monitor_agent_group }}|$AGENT_USER|g" \
     -e "s|{{ monitor_agent_bin }}|$AGENT_BIN|g" \

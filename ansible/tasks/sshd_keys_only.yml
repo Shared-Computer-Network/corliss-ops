@@ -1,14 +1,13 @@
 ---
-# Turn off password SSH logins (#56). Root and the `ansible` user were already
-# key-only; the accounts this closes are the human sudo accounts github_user
-# creates, whose temp password stays because PAM needs it for the forced change
-# on first login and sudo asks for it after. It only stops opening SSH.
+# Turn off password SSH logins (#56). Root and the `ansible` user are key-only
+# already; this makes sure no account with a password, made by hand or left by
+# the retired github_user role, can open SSH with it.
 #
 #   - ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/sshd_keys_only.yml"
 #
-# Included by the control_node role (CT 100), add-github-user.yml (wherever a
-# password account is made) and the inference node plays. The Proxmox hosts
-# stay outside Ansible (ADR-0008) and are already key-only for root.
+# Included by the control_node role (CT 100) and the inference node plays. The
+# Proxmox hosts stay outside Ansible: host-config init does the same there
+# (00-no-password.conf, ADR-0015).
 #
 # Named 00- on purpose: sshd keeps the first value it reads for a keyword, and
 # reads sshd_config.d/*.conf in name order from the Include at the top of

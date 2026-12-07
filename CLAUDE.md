@@ -5,7 +5,7 @@ zai-ops: infrastructure-as-code for the Z-Space AI Cluster).
 
 **Prime directive:** full reproducibility. Flash Proxmox, clone this repo onto
 it, run the bootstrap, and the stack rebuilds itself from this repo. Every change
-must preserve that: nothing manual that isn't captured in a `host/` script or
+must preserve that: nothing manual that isn't captured in `host-config` or
 Ansible.
 
 **A system is version + config + data** (ADR-0014). Given the corliss-ops tag
@@ -60,23 +60,34 @@ When you finish a task, double-check whether any doc above needs the same edit.
 These are settled. Don't silently reverse them; if a change requires it, call it
 out and update the docs.
 
-- **Host scripts from a host clone, then Ansible.** The operator installs git on
-  the Proxmox host and clones this repo to `/root/corliss-ops` there, the one
-  manual step (`/root/zai-ops` on hosts cloned before #101; nothing reads the
-  host clone's location, so both work). Deliberately not `/opt/corliss-ops`,
-  which is CT 100's clone, so the two are never mistaken for each other. `host/bootstrap.sh` (run as root) builds CT 100, the Ansible control
-  node; everything after is driven by Ansible *from inside CT 100*. Anything else
-  that must run on the host itself (`host/import-github-user.sh`,
-  `host/install-monitor-agent.sh`) lives beside it
-  in `host/`, run by path, never put on PATH. CT 100 still has no SSH path to the
-  host. See ADR-0008.
+- **The host runs `host-config` from its own clone, then Ansible.** The
+  operator installs git on the Proxmox host and clones this repo to
+  `/root/corliss-ops` there, the one manual step (`/root/zai-ops` on hosts
+  cloned before #101; host-config locates itself, so both work). Deliberately
+  not `/opt/corliss-ops`, which is CT 100's clone, so the two are never
+  mistaken for each other. `host-config nonint bootstrap` (running
+  `ansible/files/bootstrap-host.sh`) builds CT 100, the Ansible control node;
+  everything after is driven by Ansible *from inside CT 100*. Everything else
+  that must run on the host itself is a host-config command (admin access, the
+  host's monitoring agent). There is no `host/` directory: a script host-config
+  runs lives in `ansible/files/`. CT 100 still has no SSH path to the host. See
+  ADR-0008 and ADR-0015.
+- **Admin access is on the host, by SSH key, with no list.** A person's account
+  exists only on the Proxmox host (CT 100 is `sudo pct enter 100` away), with
+  no password. Login is their SSH key; sudo is approved by the same key through
+  their forwarded agent (`libpam-ssh-agent-auth`), reading
+  `/etc/security/sudo_keys.d/%u`. host-config stores no admin list: the sudo
+  group, `authorized_keys` and the sudo key files are the record, and the
+  journal (`-t host-config`) the audit trail. Keys are pasted and confirmed by
+  fingerprint on a call; fetching them from the admin's PDS is a follow-up.
+  Never edit PAM or sudoers without a validation step and a backup.
 - **CT 100 builds the rest over the API.** Service containers are *created* via
   the Proxmox API (`community.proxmox.proxmox`) and *configured* over SSH. No
   host-side per-CT scripting.
 - **Proxmox auth = API token, not root@pam.** User `ansible@pve`, role
   `ZaiProvision` (privsep 0). Token is sufficient for the full create lifecycle
   (confirmed) — do not fall back to root@pam. The role's privileges are one
-  list in `host/bootstrap.sh`, asserted on every run, so a new privilege is an
+  list in `ansible/files/bootstrap-host.sh`, asserted on every run, so a new privilege is an
   edit to that list and a bootstrap rerun on each host, never a hand `pveum`.
 - **Internal network on `vmbr1` (`10.1.1.0/24`, no uplink).** Host = `10.1.1.1`
   and is the NAT gateway for internal-only CTs. Addresses derive from the CTID
@@ -99,8 +110,9 @@ out and update the docs.
 - **No password SSH anywhere Ansible reaches (#56).** `tasks/sshd_keys_only.yml`
   installs `/etc/ssh/sshd_config.d/00-corliss-ops.conf` (named `00-` so it
   beats `50-cloud-init.conf`; sshd keeps the first value). Included by the
-  `control_node` role, `add-github-user.yml` and every inference node play; a
-  new node play includes it too. Sudo accounts keep a password for sudo only.
+  `control_node` role and every inference node play; a new node play includes
+  it too. On the Proxmox hosts, `host-config init` does the same with
+  `00-no-password.conf`.
 - **Admins live in one place: the public roster record.** It sits in the
   `scn_service_did` account's repo and only Corliss writes it. zai-ops stores
   no admin list: `admins.yml` runs Corliss's commands, and the PDS's
@@ -122,7 +134,7 @@ out and update the docs.
   this-cluster identity lives there.
 - **The Proxmox node name is runtime data, not committed.** Like the CTID
   assignments and `cluster_domain`, `proxmox_node_name` lives in the git-ignored
-  `inventory/local.yml` — `bootstrap.sh` records it from the host's `hostname`
+  `inventory/local.yml` — `bootstrap-host.sh` records it from the host's `hostname`
   (via `set-node.yml`), and `scn-config` corrects it (Cluster Settings, where
   the operator sees it as the Proxmox host name). `provision.yml`
   targets it as the `node:` of every API call; a stale value makes `pveproxy`
@@ -132,7 +144,7 @@ out and update the docs.
   directly. CTs are unprivileged with `features: [nesting=1]`.
 - **Template:** `debian-13-standard` for all CTs. Template storage `local`,
   rootfs storage `local-lvm` (overridable via `ct_rootfs_storage`). Never pin
-  the point release: `pveam` drops old builds from its index, so `bootstrap.sh`
+  the point release: `pveam` drops old builds from its index, so `bootstrap-host.sh`
   and `provision.yml` both resolve the newest `debian-13-standard_*_amd64` by
   pattern.
 - **Inventory is data-driven.** Per-CT create specs (cores/memory/disk/netif)
@@ -180,13 +192,19 @@ out and update the docs.
   Production nodes (salmon, orca, GX10, picard) stay hand-built for now; node
   work is proven on Q02. Kept apart from scn-config because it manages
   machines over SSH rather than containers over the API. See ADR-0014.
-- **Operator commands live in `bin/`, run in place from git.** Things a human runs
-  by hand on CT 100 (`scn-config`, `node-config`, `zai-backup`) live in the repo's `bin/` (scripts
-  that run on the Proxmox host go in `host/` instead), put on PATH via
+- **Operator commands live in `bin/`, run in place from git.** Every command a
+  human runs by hand lives in the repo's `bin/`: one front end per thing
+  managed (`scn-config` the cluster, `node-config` inference nodes,
+  `host-config` the Proxmox host) plus single-purpose commands (`zai-backup`).
+  Each one checks first that it is on the machine it is for and refuses
+  otherwise (host-config: not a container, not `/opt/corliss-ops`, `/etc/pve`
+  present; the rest: no `/etc/pve`); a new command gets the same guard. On the
+  host, `host-config init` puts `bin/` on root's PATH and links
+  `/usr/local/sbin/host-config` (for `sudo host-config`). On CT 100 it is put on PATH via
   two hooks — `/etc/profile.d/corliss-ops.sh` for login/ssh shells, and the same
   snippet sourced from `/etc/bash.bashrc` for the interactive *non-login* shell
   `pct enter` gives (profile.d alone leaves `zai-*` not-found there; see Known
-  gotchas). Seeded by `bootstrap.sh` so a fresh `pct enter` works pre-Ansible,
+  gotchas). Seeded by `bootstrap-host.sh` so a fresh `pct enter` works pre-Ansible,
   re-asserted by the `control_node` role. *Nothing* is copied to `/usr/local/bin`,
   so `git pull` is the whole update story (pull = live; no playbook replay).
   Name them for what they *do*, not the tool underneath (`zai-backup`, not
@@ -199,7 +217,7 @@ out and update the docs.
 ## community.proxmox gotchas
 
 These recur on every new CT. Note the collection is **pinned to >=1.6.0** in
-`ansible/requirements.yml`, seeded by `bootstrap.sh` and re-asserted by the
+`ansible/requirements.yml`, seeded by `bootstrap-host.sh` and re-asserted by the
 `control_node` role — *not* the 1.3.0 bundled with Debian 13's `ansible` 12 (see
 the timeout gotcha below):
 
@@ -216,7 +234,7 @@ the timeout gotcha below):
   `'name'` for freshly-created CTs ([issue #98]). Pass `hostname:` and add a
   small `retries`/`until` for the post-create race.
 - **Systemd 257 wants nesting.** Every CT runs with `nesting=1`: `ct_features`
-  for service CTs, `bootstrap.sh` for the control node. A change applies at the
+  for service CTs, `bootstrap-host.sh` for the control node. A change applies at the
   next CT restart.
 - **Set `validate_certs: false` explicitly.** Proxmox serves a self-signed cert
   on 8006. <2.0.0 defaults this to false but warns; 2.0.0 flips the default to
@@ -227,7 +245,7 @@ the timeout gotcha below):
 
 ## Conventions
 
-- **Idempotency is required.** Re-running a `host/` script or any playbook must be
+- **Idempotency is required.** Re-running a host-config command or any playbook must be
   safe. Guard host-level edits; prefer modules over shell.
 - **Validate before declaring done.** YAML must parse; proxy changes run
   `caddy validate`. Don't claim a play works without the `PLAY RECAP` showing

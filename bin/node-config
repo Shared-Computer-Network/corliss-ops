@@ -36,6 +36,22 @@
 # validate and write, and the checks here exist to give a readable message first.
 set -euo pipefail
 
+# Runs on the control node only. The host's clone has this bin/ on PATH too
+# (host-config, ADR-0015), and there this would drive Ansible from the wrong
+# machine. /etc/pve exists only on a Proxmox node.
+if [ -d /etc/pve ]; then
+  cat >&2 <<'EOF'
+node-config: this is the Proxmox host. node-config drives Ansible from the control node,
+so it only runs there:
+
+  pct enter 100
+  node-config
+
+For the host itself (bootstrap, admin access, its monitoring agent): host-config
+EOF
+  exit 1
+fi
+
 # The ansible dir beside this bin/, so ansible.cfg (inventory, vault password)
 # loads whatever the caller's CWD.
 cd "$(dirname "$(readlink -f "$0")")/../ansible"

@@ -137,7 +137,7 @@ cross-service references regardless of provisioning order.
 flowchart LR
     start(["Freshly flashed<br/>Proxmox host"])
 
-    subgraph phase1["1 · on the host, as root: clone, then host/bootstrap.sh"]
+    subgraph phase1["1 · on the host, as root: clone, then host-config nonint bootstrap"]
         direction TB
         b0["apt install git, the one manual step<br/>clone corliss-ops to /root/corliss-ops on the host"]
         b1["apt repos, full-upgrade, suppress subscription nag"]
@@ -186,7 +186,7 @@ flowchart LR
         direction TB
         s1["ansible-playbook backup.yml<br/>daily restic timer to the object store"]
         s2["node-config: prepare, register, health<br/>then inference.yml for each NVIDIA node"]
-        s3["add-github-user.yml<br/>human admin accounts from GitHub keys"]
+        s3["host-config on each host<br/>admin access: sudo by SSH key"]
     end
 
     start --> phase1 --> phase2 --> phase3 --> phase4 --> phase5

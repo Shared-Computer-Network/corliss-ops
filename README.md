@@ -13,23 +13,25 @@ itself from this repo.
 
 1. Flash Proxmox onto the target host.
 
-2. SSH in as root, install git, clone this repo onto the host, and run the host
-   bootstrap script from that clone. Base Proxmox has no git, so installing it
-   is the one manual step. The bootstrap creates CT 100, the Ansible control
-   node, fixes its locale, installs Ansible + this repo, and mints a Proxmox API
-   token for Ansible (stored in an encrypted vault on the control node). See
-   [ADR-0008](docs/decisions/0008-host-scripts-from-host-clone.md).
+2. SSH in as root, install git, clone this repo onto the host, and run the
+   bootstrap from that clone with `host-config`, the host's own front end. Base
+   Proxmox has no git, so installing it is the one manual step. The bootstrap
+   creates CT 100, the Ansible control node, fixes its locale, installs Ansible
+   + this repo, and mints a Proxmox API token for Ansible (stored in an
+   encrypted vault on the control node). See
+   [ADR-0008](docs/decisions/0008-host-scripts-from-host-clone.md) and
+   [ADR-0015](docs/decisions/0015-host-config.md).
 
    ```bash
    apt-get update; apt-get install -y git   # 401s from the enterprise repo are expected; the bootstrap disables it
    git clone https://github.com/Shared-Computer-Network/corliss-ops.git /root/corliss-ops
-   /root/corliss-ops/host/bootstrap.sh
+   /root/corliss-ops/bin/host-config nonint bootstrap
    ```
 
    to override the CT ID (default 100), pass it as an argument:
 
    ```bash
-   /root/corliss-ops/host/bootstrap.sh 199
+   /root/corliss-ops/bin/host-config nonint bootstrap 199
    ```
 
    The script prints a **vault password** on its last line. Back it up
@@ -50,7 +52,7 @@ itself from this repo.
      `verify-proxmox.yml` (confirm the API token authenticates), stopping if
      the first fails. Scripted: `scn-config nonint setup`.
    - **Cluster Settings** lists four values with what is recorded for each:
-     - **Proxmox host name**: `bootstrap.sh` already recorded it from the
+     - **Proxmox host name**: `bootstrap-host.sh` already recorded it from the
        host's `hostname`. Change it only to correct it, for example after
        renaming the host.
      - **Domain**: required before provisioning the proxy. Its Caddy routes
@@ -179,23 +181,19 @@ itself from this repo.
    node-config nonint configure-vm q02b 202       # a VM node: its VMID on this host
    ```
 
-7. (Optional) Give a person a login. Pulls their public keys from
-   `https://github.com/<user>.keys` and creates a same-named sudo account on the
-   control node and every inference node. A temp password is printed; the user
-   changes it on first login.
+7. Give a person admin access. Admins have an account on the Proxmox host
+   only (CT 100 is reached from there with `sudo pct enter 100`). The account
+   has no password: they log in with their SSH key, and sudo is approved by the
+   same key through their forwarded agent (with Secretive, a Touch ID tap). On
+   the host, as root, once per host, then once per person:
 
    ```bash
-   ansible-playbook add-github-user.yml                  # adds jsayles
-   ansible-playbook add-github-user.yml -e github_user=alice
+   host-config nonint init                 # keep a second root session open first
+   host-config nonint add jsayles < key.pub    # asks for the fingerprint, read back on a call
+   sudo host-config nonint test            # from the admin's own session: sudo by key, live
    ```
 
-   Ansible doesn't reach the Proxmox host itself. For a login there, run the host
-   script as root from the host's clone. It takes one or more users, and a re-run
-   only adds keys that are new on GitHub:
-
-   ```bash
-   /root/corliss-ops/host/import-github-user.sh jsayles bmann
-   ```
+   Or run `host-config` for the menu. See [Admin access](docs/README.md#admin-access).
 
 8. Keep the service containers' Debian packages current. Check first, then
    apply. The summary gives one line per CT, and it names any package a role
@@ -252,15 +250,17 @@ architecture, networking, and a note for every role.
 
 ## Structure
 
-- `host/`: scripts run as root on the Proxmox host, from its clone at `/root/corliss-ops`
-  - `bootstrap.sh`: creates CT 100 (the host entry point)
-  - `import-github-user.sh`: creates a sudo account on the host from GitHub keys
 - `ansible/`
   - the playbooks, listed in the [Playbooks table](docs/README.md#playbooks)
   - `inventory/` — committed blueprint (`hosts.yml`) + git-ignored runtime roster (`local.yml`)
   - `group_vars/all/` — shared vars (`main.yml`) and the encrypted `vault.yml`
   - `roles/`: one per service, each with a note in [`docs/roles/`](docs/roles/)
-- `bin/`: operator commands run on CT 100 (`scn-config`, `zai-backup`, `zai-autodeploy`, `zai-litellm-key`)
+- `bin/`: the operator commands, each refusing to run on the wrong machine:
+  `host-config` on the Proxmox host (bootstrap, admin access, its monitoring
+  agent); `scn-config`, `node-config`, `zai-backup`, `zai-autodeploy` and
+  `zai-litellm-key` on CT 100
+- `ansible/files/`: scripts host-config runs on the host (`bootstrap-host.sh`,
+  `install-monitor-agent.sh`, which CT 100 also wraps for inference nodes)
 
 No application source lives here. The control app (ATProto-handle login, OIDC
 for Open WebUI) is [Shared-Computer-Network/corliss-web](https://github.com/Shared-Computer-Network/corliss-web);

@@ -31,19 +31,20 @@ one script, and the stack rebuilds itself from this repo.
 > flow](diagrams.md#build-and-provision-flow) — the five phases from bare host to
 > steady state, and which orderings are real data dependencies.
 
-The host bootstrap is [`host/bootstrap.sh`](../host/bootstrap.sh), run as root
-on a freshly-flashed Proxmox host from the host's own clone of this repo.
+The host bootstrap is `host-config nonint bootstrap` (the script it runs is
+[`ansible/files/bootstrap-host.sh`](../ansible/files/bootstrap-host.sh)), run as
+root on a freshly-flashed Proxmox host from the host's own clone of this repo.
 Everything after the control node exists is driven by Ansible from inside it.
 Base Proxmox has no git, so installing it is the one manual step (see
 [ADR-0008](decisions/0008-host-scripts-from-host-clone.md) and
-[Host scripts](#host-scripts)):
+[The Proxmox host: host-config](#the-proxmox-host-host-config)):
 
 ```bash
 apt-get update; apt-get install -y git   # 401s from the enterprise repo are expected; step 1 disables it
 git clone https://github.com/Shared-Computer-Network/corliss-ops.git /root/corliss-ops
-/root/corliss-ops/host/bootstrap.sh
+/root/corliss-ops/bin/host-config nonint bootstrap
 # override the CT ID (default 100):
-# /root/corliss-ops/host/bootstrap.sh 199
+# /root/corliss-ops/bin/host-config nonint bootstrap 199
 ```
 
 What it does, in order (each phase prints a numbered banner):
@@ -210,7 +211,7 @@ inventory is loaded as a directory, so that file merges with the committed
 | Service CTIDs | `scn-config` ([Service CTID assignment](#service-ctid-assignment)) |
 | `cluster_domain` | `scn-config`, [Cluster Settings](#cluster-settings) |
 | Membership-registry identity | `scn-config`, [Cluster Settings](#cluster-settings) |
-| `proxmox_node_name` | `bootstrap.sh` (from the host's `hostname`); corrected in `scn-config`, [Cluster Settings](#cluster-settings) |
+| `proxmox_node_name` | `bootstrap-host.sh` (from the host's `hostname`); corrected in `scn-config`, [Cluster Settings](#cluster-settings) |
 | `caddy_tls_mode` | `scn-config`, Set TLS ([Cluster TLS mode](#cluster-tls-mode)) |
 | Inference nodes (address, GPU vendor and count, serving config, VMID for a VM node) | `node-config`, Register and Configure a VM ([Inference nodes](#inference-nodes)) |
 
@@ -266,7 +267,7 @@ anything, so no run can stomp a container the cluster didn't create.
 
 > **Control-node exception.** The `10.1.1.{ctid}` convention is for **service
 > containers only**. The control node's internal IP is pinned to `10.1.1.100` by
-> `bootstrap.sh` regardless of its CTID (which may be 199 on a brownfield box), so
+> `bootstrap-host.sh` regardless of its CTID (which may be 199 on a brownfield box), so
 > it carries no `ctid` in the inventory and is never assigned.
 
 ### Cluster settings
@@ -301,7 +302,7 @@ empty registry value records none.
 
 Changing one changes nothing that is running:
 
-- **Proxmox host name.** `bootstrap.sh` records it from the host's `hostname`,
+- **Proxmox host name.** `bootstrap-host.sh` records it from the host's `hostname`,
   so this is only ever a correction. A wrong name fails every create with HTTP
   595; see [gotchas](gotchas.md).
 - **Domain.** Each service renders its public URLs when it is provisioned, so
@@ -437,7 +438,7 @@ starts again, and the play never stops or restarts a VM: its Summary says
 which VM **needs a full shutdown and start from Proxmox** (a reboot inside the
 guest is not enough). After that, running it again is the check: the agent
 answers a ping and nothing is pending. The ping needs the token's agent
-privilege, which `bootstrap.sh` adds (rerun it on a host bootstrapped
+privilege, which `bootstrap-host.sh` adds (rerun it on a host bootstrapped
 earlier; it widens the role without re-minting the token).
 
 It also attaches the **shared model drive**. If the Proxmox host has a
@@ -449,7 +450,7 @@ build, like passthrough: corliss-ops doesn't create them, and a host without
 the mapping is left alone (the Summary says so). The device appears with the
 same full shutdown and start as the agent; the next run mounts it. Models can
 be downloaded again, so the share is not backed up. Attaching needs the
-token's `Mapping.Audit` and `Mapping.Use`, which a `bootstrap.sh` rerun adds.
+token's `Mapping.Audit` and `Mapping.Use`, which a `bootstrap-host.sh` rerun adds.
 
 Each node can report to the cluster's monitor through an agent installed by a
 script CT 100 prints (`scn-config nonint print-monitor-agent-install <name>`);
@@ -473,7 +474,7 @@ Prepare.
 | `set-domain.yml`      | CT 100 (local) | Record the cluster's public base domain in runtime inventory (the engine behind `scn-config`'s Cluster Settings, Domains row) |
 | `set-handle-domain.yml` | CT 100 (local) | Record where the PDS issues member handles (`pds_handle_domain`) in runtime inventory, or clear it (the engine behind `scn-config`'s Cluster Settings, Domains row) |
 | `set-tls.yml`         | CT 100 (local) | Record the proxy's TLS mode, and the acme contact email, in runtime inventory (the engine behind `scn-config`'s Set TLS) |
-| `set-node.yml`        | CT 100 (local) | Record the Proxmox host's name (`proxmox_node_name`) in runtime inventory (the engine behind `scn-config`'s Cluster Settings, Proxmox host name row; `bootstrap.sh` calls it automatically) |
+| `set-node.yml`        | CT 100 (local) | Record the Proxmox host's name (`proxmox_node_name`) in runtime inventory (the engine behind `scn-config`'s Cluster Settings, Proxmox host name row; `bootstrap-host.sh` calls it automatically) |
 | `set-registry.yml`    | CT 100 (local) | Record the membership registry's per-cluster identity in runtime inventory (the engine behind `scn-config`'s Cluster Settings, the two Registry rows). `-e key=migrate` moves a client key still recorded as `console_client_key` to `registry_client_key`, which every other run also does first |
 | `set-smtp.yml`        | CT 100 (local) | Set, clear or show the cluster's outbound mail relay in `/root/.zai-secrets/smtp_url` (the engine behind `scn-config`'s Set SMTP). The URL is taken from the environment, never an argument. Also sets or clears the alert recipient (`smtp_action=set-alert-email -e alert_email=…`, `clear-alert-email`), recorded as `alert_email` in `inventory/local.yml`; the monitoring hub's alerts are off unless both are set |
 | `set-scn-chat-key.yml` | CT 100 (local) | Set, clear or show scn-chat's admin API key in `/root/.zai-secrets/scn_chat_admin_key` (the engine behind `scn-config`'s Cluster Settings row). The key is taken from the environment, never an argument. See [`scn_chat`](roles/scn_chat.md#cron) |
@@ -481,7 +482,7 @@ Prepare.
 | `set-version.yml`     | CT 100 (local) | Record which release scn-chat or Corliss deploys, a tag or `latest`, in `inventory/local.yml`, or show every service's version: what it is set or pinned to (the role's own pin for a service that isn't settable, `-` for Redis, which tracks Debian's package), the newest release, and what its manifest says is deployed (the engine behind `scn-config`'s Versions; [ADR-0012](decisions/0012-release-versions-are-runtime-data.md)). The change reaches the app on its next provision |
 | `provision.yml`       | CT 100 → API/SSH | Create service CTs over the API, then configure them. Ends by importing `monitor-agent.yml`, so every CT it touched also gets its monitoring agent, then `ct-health.yml`, which fails the run if one of those CTs has a failed unit |
 | `monitor-agent.yml`   | CT 100 (local) + SSH | Install or update the Beszel agent ([`monitor_agent`](roles/monitor_agent.md)) on CT 100 and every service CT, plus each one's daily apt list refresh (the engine behind `scn-config`'s Monitoring Agents). A host is skipped while the hub is unassigned or not answering. A last play puts the alert policy on every system the hub knows, including the Proxmox host and the inference nodes. Run it after a new cluster's provisions, after a `beszel_version` bump, after a hub rebuild and after a CT 100 rebuild |
-| `monitor-agent-install.yml` | CT 100 (local) | Write a self-contained root script that installs the agent on a machine Ansible doesn't manage, an inference node: `host/install-monitor-agent.sh` with its inputs in a header. It holds the agent token. The engine behind `scn-config nonint print-monitor-agent-install <name>`. See [`monitor_agent`](roles/monitor_agent.md#inference-nodes) |
+| `monitor-agent-install.yml` | CT 100 (local) | Write a self-contained root script that installs the agent on a machine Ansible doesn't manage, an inference node: `ansible/files/install-monitor-agent.sh` with its inputs in a header. It holds the agent token. The engine behind `scn-config nonint print-monitor-agent-install <name>`. See [`monitor_agent`](roles/monitor_agent.md#inference-nodes) |
 | `apt-upgrade.yml`     | CT 100 → SSH   | Upgrade the service CTs' Debian packages (`-e upgrade_action=apply`), or with no argument only report what is pending. Ends with a Summary line per CT: `current` only when nothing is pending and no pinned package is behind. A package a role pins to an exact version (Caddy, in the [`proxy`](roles/proxy.md) role) is never moved: the summary says when the archive has a newer one, or no longer carries the pinned one. Apply never removes a package, so anything left needs a deliberate dist-upgrade. It runs on every CT at once, and a Postgres upgrade restarts Postgres under every app that uses it, so stage with `--limit`. Daemons installed from a tarball or a venv keep an upgraded shared library's old copy loaded until they restart. The Proxmox host and the inference nodes are updated by hand |
 | `ct-health.yml`       | CT 100 → API/SSH | Fail if the control node or a service CT has a failed systemd unit, or is running without `ct_features`. Clears the one known stale failure first (`wtmpdb-rotate.timer`, see [Known gotchas](gotchas.md)). `provision.yml` ends with it, so a `--limit` run checks that CT and a deploy can fail on it; run it alone with no limit to check them all |
 | `ct-status.yml`       | CT 100 (local) | Read-only: list the containers on the node, so `scn-config` can mark each service as new or existing |
@@ -491,7 +492,6 @@ Prepare.
 | `node-health.yml`     | CT 100 → SSH   | Record the facts, then check each node against its config (GPU count on the bus and in the driver, failed units, serving `/health`); writes `health.json` and fails a node that misses a check (the engine behind `node-config`'s Health Check) |
 | `node-vm.yml`         | CT 100 → SSH + API | For each node with a recorded `vmid`: install the QEMU guest agent in the guest, then enable it on the VM over the API; attach the host's `models` directory mapping as virtiofs and mount it at `/opt/models`; report which VMs need a full shutdown and start, whether the agent answers and whether the share is mounted. Never restarts a VM. Every VM-level setting goes here (the engine behind `node-config`'s Configure a VM) |
 | `inference.yml`       | CT 100 → SSH   | Configure the inference nodes, one play per vendor group, each starting with key-only SSH: `nvidia_nodes` get `nvidia_cuda` + `llama_server`, `intel_xpu_nodes` get `intel_xpu` |
-| `add-github-user.yml` | CT 100 (local) + SSH | Create a human admin account from GitHub keys, with sudo, on CT 100 + inference nodes, and turn off password SSH there (#56) |
 | `backup.yml`          | CT 100 (local) | Install restic + a daily timer backing up control-node runtime state to the object store |
 
 `provision.yml` has two plays: a **create** play (`connection: local`, talks to
@@ -503,8 +503,12 @@ specs aren't filled in yet, so a no-`--limit` run is safe.
 
 ## Operator commands
 
-The things an operator *runs by hand* live in the repo's [`bin/`](../bin/), put on
-PATH when the control node is configured. The convention:
+The things an operator *runs by hand* live in the repo's [`bin/`](../bin/): one
+front end per thing managed (`scn-config` the cluster, `node-config` the
+inference nodes, `host-config` the Proxmox host), plus a few single-purpose
+commands. `bin/` is on PATH on CT 100 (when the control node is configured) and
+on the host (`host-config nonint init`), and each command refuses to run on the
+wrong machine. See [ADR-0015](decisions/0015-host-config.md). The convention:
 
 - **Named for what they do, not the tool underneath** — `zai-backup`, not
   `zai-restic`; restic is an implementation detail hidden behind the command.
@@ -518,6 +522,8 @@ PATH when the control node is configured. The convention:
 | `scn-config nonint <command>` | The same, scripted: `setup`; `show-proxmox-host`, `set-proxmox-host <name>`; `show-domain`, `set-domain <domain>`, `set-handle-domain <domain> [--no-cluster-domain]`, `clear-handle-domain`; `show-registry`, `set-registry <client_key\|service_did> <value>`; `show-ctid`, `assign-ctid <service> <ctid>`, `assign-ctid-defaults`; `show-admins`, `add-admin <handle-or-did> [--admit] [--tier T]`, `remove-admin <handle-or-did>`, `apply-admins [corliss] [pds] [beszel]` (gives the roster as it stands to everything that keeps a copy; all of them when none is named); `show-smtp`, `set-smtp` (URL on stdin), `clear-smtp`; `show-scn-chat-key`, `set-scn-chat-key` (key on stdin), `clear-scn-chat-key`; `show-tls`, `set-tls <acme\|none> [email]`; `set-alert-email <address>`, `clear-alert-email`; `apply-monitor-agents [host…]` (every host when none is named), `print-monitor-agent-install <machine>` (a root install script for an inference node, on stdout) | the same playbooks |
 | `node-config` | Menu-driven inference node configuration: print the block that prepares a new node, register a node (name, address, GPU vendor and count) and record its facts, list each node's config against its last facts, check every node against its config, collect facts again, configure a VM node's VM (guest agent, model share), set an Intel Max node's power limit, remove a node. See [Inference nodes](#inference-nodes) and [ADR-0014](decisions/0014-node-config.md) | [`enroll-inference-node.yml`](#playbooks), [`node-facts.yml`](#playbooks), [`node-health.yml`](#playbooks), [`node-vm.yml`](#playbooks) |
 | `node-config nonint <command>` | The same, scripted: `print-node-prep`; `register <name> <address> <nvidia\|intel> [gpu_count]`; `show-nodes`; `health [node…]` and `collect-facts [node…]` (every node when none is named); `set-power-limit <name> <watts>`; `configure-vm <name> [vmid]` (records the VMID the first time, then runs `node-vm.yml` for that node); `remove <name>` | the same playbooks |
+| `host-config` | Menu-driven Proxmox host configuration, run as root on the host: bootstrap CT 100, set up admin access (sudo by SSH key, SSH by key only), add, remove and list admins, test sudo by key, move from the shared sudo key file to per-user files, and install the host's monitoring agent. See [The Proxmox host: host-config](#the-proxmox-host-host-config) and [ADR-0015](decisions/0015-host-config.md) | `ansible/files/bootstrap-host.sh`, `ansible/files/install-monitor-agent.sh` |
+| `host-config nonint <command>` | The same, scripted: `bootstrap [ctid]`; `init`; `add <user>` (key on stdin); `remove <user>`; `list`; `test [user]`; `prove-peruser [user]`; `drop-shared [user]`; `install-monitor-agent [ctid]`; `rollback [backup]` | the same |
 | `zai-backup [run]` | Run the control-node backup (also the timer's `ExecStart`) | restic |
 | `zai-backup <restic subcmd>` | Ad-hoc query/restore against the repo (`snapshots`, `check`, `restore …`) | restic |
 | `zai-autodeploy run` | Provision each app set to `latest` whose newest release tag isn't deployed yet (also the timer's `ExecStart`, every minute). See [ADR-0013](decisions/0013-autodeploy-on-a-timer.md) | [`set-version.yml`](#playbooks), [`provision.yml`](#playbooks) |
@@ -526,26 +532,83 @@ PATH when the control node is configured. The convention:
 | `zai-litellm-key revoke <name>` | Delete a virtual key by its alias | litellm `/key/delete` |
 
 Deployed *service* tooling (the `garage` binary, `garage-init.sh`) is a different
-category — it lives on its service CT, not the control node, and isn't an operator
-command. Only control-node operator commands belong in `bin/`.
+category — it lives on its service CT, and isn't an operator command. Only
+operator commands belong in `bin/`.
 
-### Host scripts
+### The Proxmox host: host-config
 
-Scripts that must run on the Proxmox host itself live in [`host/`](../host/), run
-as root by path from the host's clone at `/root/corliss-ops` (`/root/zai-ops` on
-a host cloned before #101; both work). They are not on PATH.
-The split from `bin/` is where the script runs: `bin/` drives Ansible from CT 100,
-while `host/` does what CT 100 can't reach. CT 100 talks to Proxmox only through
-the API token and has no SSH path to the host, so anything needing host accounts,
-`pct` or `pveum` belongs here. The host's clone and CT 100's are independent, so
-`git pull` on the host before running one. See
-[ADR-0008](decisions/0008-host-scripts-from-host-clone.md).
+`host-config` is the host's own front end, a whiptail menu plus `nonint`
+commands like `scn-config`. It runs as root on the Proxmox host, in place from
+the host's clone at `/root/corliss-ops` (`/root/zai-ops` on a host cloned before
+#101; both work), and refuses to run anywhere else: in a container, from CT
+100's clone (`/opt/corliss-ops`), or where there is no `/etc/pve`. CT 100 talks
+to Proxmox only through the API token and has no SSH path to the host, so
+anything needing host accounts, `pct` or `pveum` belongs here. The host's clone
+and CT 100's are independent, so `git pull` on the host first. See
+[ADR-0015](decisions/0015-host-config.md).
 
-| Script | Does |
-| ------ | ---- |
-| `host/bootstrap.sh [ctid]` | Build CT 100 and hand it the API token. See [Bootstrap process](#bootstrap-process) |
-| `host/install-monitor-agent.sh [ctid]` | Install or update the Beszel agent on the host. It reads the hub's address, the agent token and the pins from CT 100 (CTID 100 unless given) as data, and never runs anything CT 100 produces. See [`monitor_agent`](roles/monitor_agent.md#the-proxmox-host) |
-| `host/import-github-user.sh <user>...` | Create a sudo account on the host from each user's GitHub public keys. The host-side counterpart of [`add-github-user.yml`](roles/github_user.md). Import only: a re-run adds keys new on GitHub and never removes any |
+| Command | Does |
+| ------- | ---- |
+| `host-config nonint bootstrap [ctid]` | Build CT 100 and hand it the API token (`ansible/files/bootstrap-host.sh`). See [Bootstrap process](#bootstrap-process) |
+| `host-config nonint init [--yes]` | Set up [admin access](#admin-access). Adopts what is already there; safe to rerun |
+| `host-config nonint add <user>` | An admin from a pasted public key (stdin), after the fingerprint is read back on a call |
+| `host-config nonint remove <user> [--yes] [--force]` | Their keys, sudo key file and account; the home is kept. Refuses your own account, and the last admin with a sudo key unless `--force` |
+| `host-config nonint list` | Each sudo account with its login and sudo key fingerprints |
+| `host-config nonint test [user]` | `ssh-add -l` through the admin's forwarded agent, then `sudo -k; sudo true` as them, live |
+| `host-config nonint prove-peruser [user]` | Show that per-user sudo key files work on this host (below) |
+| `host-config nonint drop-shared [user]` | Retire the shared sudo key file |
+| `host-config nonint install-monitor-agent [ctid]` | Install or update the Beszel agent on the host (`ansible/files/install-monitor-agent.sh`). It reads the hub's address, the agent token and the pins from CT 100 (CTID 100 unless given) as data, and never runs anything CT 100 produces. See [`monitor_agent`](roles/monitor_agent.md#the-proxmox-host) |
+| `host-config nonint rollback [backup]` | List the backups taken before each PAM, sudoers, sshd or key-file edit, or restore one |
+
+#### Admin access
+
+An admin is a person with an account on the Proxmox host, in the sudo group,
+with **no password**. From there `sudo pct enter 100` reaches CT 100, so no
+other machine needs a personal account. They log in with their SSH key, and
+sudo is approved by the same key through their forwarded agent
+(`libpam-ssh-agent-auth`); with [Secretive](https://github.com/maxgoedjen/secretive)
+every use is a Touch ID tap. Password SSH is off.
+
+host-config keeps **no list of admins**: the system is the record. The sudo
+group says who; `~/.ssh/authorized_keys` holds each admin's login keys;
+`/etc/security/sudo_keys.d/<user>` (root-owned, 0644) holds the keys that
+approve their sudo, so a key only approves sudo for its own account. Every
+change is logged: `journalctl -t host-config`.
+
+What `init` sets up, adopting each piece if it is already there:
+
+| Piece | What |
+| ----- | ---- |
+| `libpam-ssh-agent-auth`, `sudo` | installed |
+| `/etc/sudoers.d/ssh-agent-auth` | `Defaults env_keep += "SSH_AUTH_SOCK"`, 0440, checked with `visudo -cf` and then `visudo -c`, put back if either fails |
+| `/etc/pam.d/sudo` (and `sudo-i` when it has its own auth stack) | `auth sufficient pam_ssh_agent_auth.so file=/etc/security/sudo_keys.d/%u` directly above `@include common-auth`, then the shared-file line until `drop-shared` |
+| `/etc/security/sudo_keys.d/` | root, 0755; each key in the shared file is copied to the file of the one sudo account whose `authorized_keys` holds it |
+| `/etc/ssh/sshd_config.d/00-no-password.conf` | `PasswordAuthentication no`, `KbdInteractiveAuthentication no`; adopted when `sshd -T` already says so, else written, `sshd -t`, `systemctl try-restart ssh` |
+| PATH | `/etc/profile.d/corliss-ops.sh` puts the clone's `bin/` on root's PATH; `/usr/local/sbin/host-config` links to it so `sudo host-config` works |
+
+**Safety.** Keep a second root session open before `init`, `prove-peruser` or
+`drop-shared`. Every PAM, sudoers, sshd and key-file edit is backed up first, in
+`/var/lib/corliss-ops/host-config/backups/<time>/`, and written by temp file
+plus rename. A PAM edit is refused unless it changes nothing but its
+`pam_ssh_agent_auth` lines, and a `pam_ssh_agent_auth` line host-config did
+not write is never guessed about. Keys are taken only as one line, of a type in
+`ssh -Q key`, and checked with `ssh-keygen -lf` before and after they are
+written; a pasted private key is refused and never echoed.
+
+**From the shared file to per-user files.** Heron and Ronchamp were set up by
+hand on 2026-12-07 with one shared key file, `/etc/security/sudo_keys`. `init`
+keeps it working behind the per-user line. Whether `libpam-ssh-agent-auth`
+expands `%u` in `file=` was not verified when host-config was written, so:
+
+1. `prove-peruser` (on Ronchamp first) arms a timer that restores everything
+   in 10 minutes, then puts the per-user line alone in `/etc/pam.d/sudo`. It
+   runs `sudo -k; sudo true` as the admin: it must pass with their own file,
+   and fail with the same key under another name. Then it restores the files.
+2. `drop-shared` takes the shared line out, checks sudo by key at once (and
+   puts everything back if it fails), then removes the shared file.
+
+Fetching keys from each admin's PDS, pinning them, and revoking them by a sync
+timer is a follow-up (see the Admin Access spec).
 
 ---
 
@@ -558,7 +621,6 @@ the API token and has no SSH path to the host, so anything needing host accounts
 | [`nvidia_cuda`](roles/nvidia_cuda.md)      | `nvidia_nodes` | NVIDIA driver + CUDA toolkit (Debian 13) |
 | [`intel_xpu`](roles/intel_xpu.md)          | `intel_xpu_nodes` | Intel Max 1100 on Ubuntu 24.04: pinned 6.8 kernel, LTS 2523 stack, i915 loaded by `scn-pvc-init`, power cap by `scn-pvc-powercap` |
 | [`llama_server`](roles/llama_server.md)    | `nvidia_nodes` | Build llama.cpp (CUDA) + install the `llama-server` unit |
-| [`github_user`](roles/github_user.md)      | CT 100 + inference nodes | Create a human admin account from GitHub public keys, with sudo. For the Proxmox host itself, see [Host scripts](#host-scripts) |
 | [`object_store`](roles/object_store.md)    | `object-store` | Single-node Garage (S3-compatible) — the on-box backup target |
 | [`postgres`](roles/postgres.md)            | `postgres` | PostgreSQL 17 (Debian-native) — the internal database server |
 | [`redis`](roles/redis.md)                  | `redis`    | Redis (Debian-native) — the revocation store that lets Open WebUI invalidate an already-issued session JWT, so a corliss back-channel logout actually ends a chat session. **Once wired, an outage takes chat down and quietly turns revocation off** |
@@ -658,7 +720,7 @@ decision record.
 
 ## Backups
 
-Recovery is meant to be **repo + restored state**: reflash, run `bootstrap.sh`,
+Recovery is meant to be **repo + restored state**: reflash, run `bootstrap-host.sh`,
 restore the runtime state, re-run Ansible. The [`backup`](roles/backup.md) role
 makes the "restore" half real — it backs up the unreproducible bits (the vault,
 `/root/.vault_pass`, the root SSH key, and `inventory/local.yml`) with

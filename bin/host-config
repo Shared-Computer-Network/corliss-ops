@@ -1,0 +1,1341 @@
+#!/usr/bin/env bash
+# host-config — the Proxmox host's own configuration tool, patterned on
+# scn-config (the cluster) and node-config (inference nodes).
+#
+#   host-config                                    # the menu
+#   host-config nonint bootstrap [ctid]            # build the control node, CT 100
+#                                                  #   unless given: the first thing
+#                                                  #   run on a new host
+#   host-config nonint init [--yes]                # sudo by SSH key, password SSH
+#                                                  #   off; adopts what is already
+#                                                  #   there, safe to rerun
+#   host-config nonint add jsayles < key.pub       # an admin from a pasted public
+#                                                  #   key, after a fingerprint check
+#                                                  #   read back on a call
+#   host-config nonint remove jsayles [--yes] [--force]
+#   host-config nonint list                        # each admin and their keys
+#   host-config nonint test [user]                 # sudo by key, live, through the
+#                                                  #   admin's forwarded agent
+#   host-config nonint prove-peruser [user] [--yes]  # show that per-user sudo key
+#                                                  #   files (sudo_keys.d/%u) work here
+#   host-config nonint drop-shared [user] [--yes]  # retire the shared sudo key file
+#   host-config nonint install-monitor-agent [ctid]  # the Beszel agent on this host
+#   host-config nonint rollback [backup]           # list backups, or restore one
+#
+# Runs on the Proxmox host as root, in place from the host's clone of
+# corliss-ops (/root/corliss-ops), so the script you run is the one in git. It
+# refuses to run anywhere else, CT 100 included. See
+# docs/decisions/0015-host-config.md.
+#
+# Admin access. An admin is an account in the sudo group with no password. They
+# log in with their SSH key, and sudo is approved by the same key through their
+# forwarded agent (libpam-ssh-agent-auth): with Secretive, a Touch ID tap per
+# use. host-config keeps no list of admins: the system is the record. The sudo
+# group says who, ~/.ssh/authorized_keys holds their login keys, and
+# /etc/security/sudo_keys.d/<user> (root-owned) the keys that approve their
+# sudo. Every change is logged to the journal (journalctl -t host-config).
+#
+# Every edit to PAM, sudoers or sshd is checked before it is live and backed up
+# first, under /var/lib/corliss-ops/host-config/backups, for rollback.
+set -euo pipefail
+
+TOOL=host-config
+die() { echo "$TOOL: $*" >&2; exit 1; }
+
+SELF="$(readlink -f "$0")"
+REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
+
+# --- Where this runs ----------------------------------------------------------
+# First, before anything is parsed, read or written. CT 100 has this repo on
+# PATH too, and there this tool would edit the container's PAM and accounts and
+# report success: harmless, but it would look like the host was done. Any one
+# of the three signs is enough, and there is no override.
+wrong_machine() {
+  local virt why=() ct=0
+  virt="$(systemd-detect-virt --container 2>/dev/null || true)"
+  if [ -n "$virt" ] && [ "$virt" != none ]; then
+    why+=("this is a container ($virt)"); ct=1
+  fi
+  case "$REPO" in
+    /opt/corliss-ops|/opt/zai-ops) why+=("running from $REPO, CT 100's clone"); ct=1 ;;
+  esac
+  [ -d /etc/pve ] || why+=("there is no /etc/pve")
+  [ "${#why[@]}" -gt 0 ] || return 1
+  local IFS=';'
+  echo "$TOOL: ${why[*]//;/, }." >&2
+  if [ "$ct" = 1 ]; then
+    echo "$TOOL: this looks like CT 100, not the Proxmox host." >&2
+  else
+    echo "$TOOL: this is not a Proxmox host." >&2
+  fi
+  cat >&2 <<EOF
+$TOOL changes the host's logins and sudo, so it only runs on the host. Leave
+the container (exit) and run, as root on the host:
+
+  /root/corliss-ops/bin/host-config
+EOF
+  return 0
+}
+if wrong_machine; then exit 1; fi
+[ "$(id -u)" -eq 0 ] || die "run it as root: sudo host-config"
+
+TITLE="SCN Host Configuration Tool (host-config)"
+VERSION="$(git -C "$REPO" describe --tags --always --dirty 2>/dev/null || echo unknown)"
+BACKTITLE="Shared Computer Network — $(hostname) — corliss-ops $VERSION"
+
+KEYS_DIR=/etc/security/sudo_keys.d
+SHARED_KEYS=/etc/security/sudo_keys
+SUDOERS_DROPIN=/etc/sudoers.d/ssh-agent-auth
+SUDOERS_LINE='Defaults env_keep += "SSH_AUTH_SOCK"'
+SSHD_DROPIN=/etc/ssh/sshd_config.d/00-no-password.conf
+PAM_SUDO=/etc/pam.d/sudo
+PAM_SUDO_I=/etc/pam.d/sudo-i
+# The module reads the key file named for the account being authenticated, so
+# a key only approves sudo for its own account. The shared line is the hand
+# setup of 2026-12-07; it stays until drop-shared retires it.
+PERUSER_LINE="auth sufficient pam_ssh_agent_auth.so file=$KEYS_DIR/%u"
+SHARED_LINE="auth sufficient pam_ssh_agent_auth.so file=$SHARED_KEYS"
+STATE_DIR=/var/lib/corliss-ops/host-config
+BACKUP_ROOT=$STATE_DIR/backups
+LOCK=/run/lock/host-config.lock
+PROFILE_HOOK=/etc/profile.d/corliss-ops.sh
+SBIN_LINK=/usr/local/sbin/host-config
+# Not a real account: the name the admin's key file is moved to for the
+# negative half of prove-peruser.
+NEG_NAME=hc-negative-test
+NAME_RE='^[a-z][a-z0-9-]{0,31}$'
+
+usage() {
+  cat >&2 <<'EOF'
+usage: host-config
+       host-config nonint bootstrap [ctid]
+       host-config nonint init [--yes]
+       host-config nonint add <user>          (public key on stdin)
+       host-config nonint remove <user> [--yes] [--force]
+       host-config nonint list
+       host-config nonint test [user]
+       host-config nonint prove-peruser [user] [--yes]
+       host-config nonint drop-shared [user] [--yes]
+       host-config nonint install-monitor-agent [ctid]
+       host-config nonint rollback [backup]
+EOF
+  exit 64
+}
+
+ASSUME_YES=0 FORCE=0 ARGS=()
+parse_flags() {
+  local a
+  ARGS=()
+  for a in "$@"; do
+    case "$a" in
+      --yes) ASSUME_YES=1 ;;
+      --force) FORCE=1 ;;
+      -*) usage ;;
+      *) ARGS+=("$a") ;;
+    esac
+  done
+}
+
+# --- Output, audit, lock ------------------------------------------------------
+ok()   { printf '  ok    %s\n' "$*"; }
+done_() { printf '  done  %s\n' "$*"; }
+warn() { printf '  WARN  %s\n' "$*" >&2; }
+
+# Every change goes to the journal with who ran it: the audit trail.
+audit() {
+  logger -t "$TOOL" -p authpriv.notice -- "by ${SUDO_USER:-root}: $*" 2>/dev/null || true
+}
+
+lock() {
+  exec 9>"$LOCK"
+  flock -n 9 || die "another host-config is changing this host; run this again when it finishes"
+}
+
+# confirm <question> — a y/N on the terminal; --yes answers it.
+confirm() {
+  [ "$ASSUME_YES" = 1 ] && return 0
+  [ -r /dev/tty ] || die "this needs a yes: run it at a terminal, or pass --yes"
+  local answer
+  read -r -p "$1 [y/N] " answer </dev/tty || true
+  [[ "$answer" == [yY]* ]]
+}
+
+# --- Backups and writes ---------------------------------------------------------
+# One directory per run: files/<path> holds each file as it was before this run
+# first changed it, and `absent` lists the ones that did not exist.
+RUN_BACKUP=""
+backup() {
+  local path="$1"
+  if [ -z "$RUN_BACKUP" ]; then
+    install -d -m 0755 /var/lib/corliss-ops
+    install -d -m 0700 "$STATE_DIR" "$BACKUP_ROOT"
+    RUN_BACKUP="$BACKUP_ROOT/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    install -d -m 0700 "$RUN_BACKUP"
+    : > "$RUN_BACKUP/absent"
+  fi
+  if [ -e "$RUN_BACKUP/files$path" ] || grep -qxF "$path" "$RUN_BACKUP/absent"; then
+    return 0
+  fi
+  if [ -e "$path" ]; then
+    mkdir -p "$RUN_BACKUP/files$(dirname "$path")"
+    cp -a "$path" "$RUN_BACKUP/files$path"
+  else
+    echo "$path" >> "$RUN_BACKUP/absent"
+  fi
+}
+
+# write_file <path> <mode> <content> — a temp file beside it, then a rename, so
+# the file is never half-written. The temp name starts with a dot: sudo skips
+# such files in sudoers.d, and no PAM service has that name.
+write_file() {
+  local path="$1" mode="$2" tmp
+  tmp="$(mktemp "$(dirname "$path")/.${path##*/}.XXXXXX")"
+  printf '%s\n' "$3" > "$tmp"
+  chown root:root "$tmp"
+  chmod "$mode" "$tmp"
+  mv -f "$tmp" "$path"
+}
+
+# restore_from <backup dir> <path> — put one file back as that backup has it.
+restore_from() {
+  local dir="$1" path="$2" tmp
+  if [ -e "$dir/files$path" ]; then
+    tmp="$(mktemp "$(dirname "$path")/.${path##*/}.XXXXXX")"
+    cp -a "$dir/files$path" "$tmp"
+    mv -f "$tmp" "$path"
+  elif grep -qxF "$path" "$dir/absent" 2>/dev/null; then
+    rm -f "$path"
+  fi
+}
+
+# --- Keys ----------------------------------------------------------------------
+# The key types this host's OpenSSH accepts, space-padded for membership tests.
+KEY_TYPES=""
+load_key_types() { KEY_TYPES=" $(ssh -Q key | tr '\n' ' ')"; }
+
+# key_blob <line> — the base64 body of a public key line, with or without
+# authorized_keys options in front. The body is what makes two lines the same
+# key; comments differ.
+key_blob() {
+  awk -v types="$KEY_TYPES" \
+    '{ for (i = 1; i < NF; i++) if (index(types, " " $i " ")) { print $(i + 1); exit } }' <<<"$1"
+}
+
+# file_blobs <file> — the body of every key in a key file.
+file_blobs() {
+  [ -f "$1" ] || return 0
+  awk -v types="$KEY_TYPES" \
+    '{ for (i = 1; i < NF; i++) if (index(types, " " $i " ")) { print $(i + 1); break } }' "$1"
+}
+
+blob_in_file() { file_blobs "$2" | grep -qxF "$1"; }
+
+# fingerprints <file> — ssh-keygen's line per key: bits, fingerprint, comment, type.
+fingerprints() {
+  [ -s "$1" ] || return 0
+  ssh-keygen -lf "$1" 2>/dev/null || true
+}
+
+line_fp() { ssh-keygen -lf /dev/stdin <<<"$1" 2>/dev/null | awk '{ print $2 }'; }
+
+# key_check <pasted text> — fail, saying why, unless it is exactly one public
+# key line of a type this host accepts. Sets KEY_LINE, KEY_TYPE, KEY_FP and
+# KEY_DESC. A private key is refused and never echoed.
+KEY_LINE="" KEY_TYPE="" KEY_FP="" KEY_DESC="" KEY_COMMENT=""
+key_check() {
+  local text="${1//$'\r'/}" line type blob comment desc
+  case "$text" in
+    *"PRIVATE KEY"*|*PuTTY-User-Key-File*|*Private-Lines*)
+      echo "That is a PRIVATE key. It was not stored or shown. Paste the public key:"
+      echo "one line, from Secretive's \"Copy Public Key\" or a .pub file. Treat that"
+      echo "private key as exposed and make a new one."
+      return 1
+      ;;
+  esac
+  line="$(grep -v '^[[:space:]]*$' <<<"$text" || true)"
+  if [ -z "$line" ]; then echo "No key was pasted."; return 1; fi
+  if [ "$(wc -l <<<"$line")" -ne 1 ]; then
+    echo "That is more than one line. A public key is one unbroken line; paste one key at a time."
+    return 1
+  fi
+  read -r type blob comment <<<"$line"
+  if [[ " $KEY_TYPES " != *" $type "* ]]; then
+    if [[ "$type" == *[=,\"]* ]]; then
+      echo "Options in front of the key are not accepted. Paste the bare key, starting with its type."
+    else
+      echo "'$type' is not a key type this host's OpenSSH accepts (ssh -Q key)."
+    fi
+    return 1
+  fi
+  if ! [[ "$blob" =~ ^[A-Za-z0-9+/]+=*$ ]]; then
+    echo "The key's body is not base64: the line may have been wrapped or cut."
+    return 1
+  fi
+  [[ "$comment" =~ ^[[:print:]]*$ ]] || comment=""
+  line="$type $blob${comment:+ $comment}"
+  desc="$(ssh-keygen -lf /dev/stdin <<<"$line" 2>/dev/null)" || {
+    echo "ssh-keygen does not read that as a public key."
+    return 1
+  }
+  KEY_LINE="$line" KEY_TYPE="$type" KEY_COMMENT="$comment"
+  KEY_FP="$(awk '{ print $2 }' <<<"$desc")"
+  KEY_DESC="$(awk '{ print $NF " " $1 }' <<<"$desc")"   # e.g. (ECDSA) 384
+  KEY_DESC="${KEY_DESC//[()]/}"
+}
+
+# keys_file_add <file> <line> — add a key to a root-owned key file unless that
+# key is already there.
+KEYS_ADDED=0
+keys_file_add() {
+  local file="$1" line="$2" blob content=""
+  KEYS_ADDED=0
+  blob="$(key_blob "$line")"
+  [ -n "$blob" ] || die "not a key line for $file"
+  if blob_in_file "$blob" "$file"; then return 0; fi
+  [ -f "$file" ] && content="$(cat "$file")"
+  backup "$file"
+  write_file "$file" 0644 "${content:+$content
+}$line"
+  KEYS_ADDED=1
+}
+
+# keys_file_drop <file> <blob>... — remove these keys from a key file.
+keys_file_drop() {
+  local file="$1" blob content
+  shift
+  [ -f "$file" ] || return 0
+  content="$(cat "$file")"
+  for blob in "$@"; do
+    content="$(awk -v b="$blob" '{ for (i = 1; i <= NF; i++) if ($i == b) next } { print }' <<<"$content")"
+  done
+  backup "$file"
+  write_file "$file" 0644 "$content"
+}
+
+# --- Accounts -------------------------------------------------------------------
+sudo_members() {
+  getent group sudo | cut -d: -f4 | tr ',' '\n' | grep -v '^$' || true
+}
+
+user_home() { getent passwd "$1" | cut -d: -f6; }
+
+# account_problem <user> — why it cannot be an admin account; silent if it can.
+account_problem() {
+  local uid
+  if ! [[ "$1" =~ $NAME_RE ]]; then
+    echo "'$1' is not an account name: lowercase letters, digits and -, starting with a letter."
+  elif [ "$1" = root ]; then
+    echo "root is not an admin account."
+  elif uid="$(id -u "$1" 2>/dev/null)" && [ "$uid" -lt 1000 ]; then
+    echo "$1 is a system account (uid $uid)."
+  fi
+}
+
+# agent_socket <user> — the admin's forwarded agent: this session's, when it is
+# theirs, else the newest one sshd made for them.
+agent_socket() {
+  local sock="${SSH_AUTH_SOCK:-}"
+  if [ -n "$sock" ] && [ -S "$sock" ] && [ "$(stat -c %U "$sock")" = "$1" ]; then
+    echo "$sock"; return 0
+  fi
+  sock="$(find /tmp -maxdepth 2 -path '/tmp/ssh-*/agent.*' -type s -user "$1" \
+    -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2-)"
+  [ -n "$sock" ] && echo "$sock"
+}
+
+# sudo_check <user> <socket> [sudo option] — run `sudo -k; sudo true` as the
+# admin through their agent. setsid takes away the terminal, so a failed key
+# check fails rather than falling back to a password prompt.
+sudo_check() {
+  local user="$1" sock="$2"
+  shift 2
+  runuser -u "$user" -- setsid -w env SSH_AUTH_SOCK="$sock" \
+    sh -c 'sudo -k; sudo "$@" true' sh "$@" </dev/null >/dev/null 2>&1
+}
+
+module_lines_since() {
+  journalctl --since "@$1" --no-pager -q 2>/dev/null \
+    | grep -E 'pam_ssh_agent_auth|sudo_keys' | tail -n 12 || true
+}
+
+# pick_admin [user] — the admin a check runs as: given, else whoever ran sudo.
+pick_admin() {
+  local user="${1:-${SUDO_USER:-}}"
+  [ -n "$user" ] && [ "$user" != root ] \
+    || die "which admin? Run it through sudo from your own account, or name one: host-config nonint test <user>"
+  id "$user" >/dev/null 2>&1 || die "there is no account $user"
+  echo "$user"
+}
+
+need_socket() {
+  agent_socket "$1" || die "$1 has no forwarded agent on this host. Connect with agent forwarding
+(ssh -A, or ForwardAgent in ~/.ssh/config), then check: ssh-add -l"
+}
+
+# --- PAM ------------------------------------------------------------------------
+norm() { tr -s ' \t' '  ' <<<"$1" | sed 's/^ //; s/ $//'; }
+
+pam_has_line() {
+  awk -v want="$(norm "$2")" \
+    '{ x = $0; gsub(/[ \t]+/, " ", x); sub(/^ /, "", x); sub(/ $/, "", x); if (x == want) f = 1 } END { exit !f }' "$1"
+}
+
+# The PAM files that authenticate sudo: sudo itself, and sudo-i (what `sudo -i`
+# uses) when it has its own auth stack instead of including sudo's.
+pam_targets() {
+  echo "$PAM_SUDO"
+  if [ -f "$PAM_SUDO_I" ] && grep -qE '^[[:space:]]*@include[[:space:]]+common-auth' "$PAM_SUDO_I"; then
+    echo "$PAM_SUDO_I"
+  fi
+}
+
+# pam_render <file> <line>... — the file with exactly these lines, in this
+# order, directly above its first "@include common-auth", and no other
+# pam_ssh_agent_auth line. A pam_ssh_agent_auth line host-config did not write
+# is never guessed about (exit 3), nor is a file with no common-auth (exit 2).
+pam_render() {
+  local file="$1"
+  shift
+  PAM_BLOCK="$(IFS='|'; echo "$*")" PAM_PERUSER="$PERUSER_LINE" PAM_SHARED="$SHARED_LINE" awk '
+    BEGIN { n = split(ENVIRON["PAM_BLOCK"], want, "|") }
+    {
+      x = $0; gsub(/[ \t]+/, " ", x); sub(/^ /, "", x); sub(/ $/, "", x)
+      if (x !~ /^#/ && x ~ /pam_ssh_agent_auth/) {
+        if (x == ENVIRON["PAM_PERUSER"] || x == ENVIRON["PAM_PERUSER"] " debug" || x == ENVIRON["PAM_SHARED"]) next
+        print "unknown line: " $0 > "/dev/stderr"; bad = 1; next
+      }
+      if (!done && x == "@include common-auth") { for (i = 1; i <= n; i++) print want[i]; done = 1 }
+      print
+    }
+    END { if (bad) exit 3; if (!done) exit 2 }' "$file"
+}
+
+# pam_apply <file> <line>... — make it so, checked and backed up. PAM has no
+# validator, so the check is that nothing but these lines changed and that they
+# sit where they should. Sets PAM_CHANGED.
+PAM_CHANGED=0
+pam_apply() {
+  local file="$1" old new rc=0 i
+  shift
+  PAM_CHANGED=0
+  [ -f "$file" ] || die "$file is missing"
+  old="$(cat "$file")"
+  new="$(pam_render "$file" "$@")" || rc=$?
+  case "$rc" in
+    0) ;;
+    2) die "$file has no '@include common-auth' line; not touching it" ;;
+    3) die "$file has a pam_ssh_agent_auth line host-config did not write (above). Fix it by hand, or roll back; not touching it" ;;
+    *) die "could not read $file" ;;
+  esac
+  [ "$new" = "$old" ] && return 0
+  # Nothing but pam_ssh_agent_auth lines differ…
+  [ "$(grep -v pam_ssh_agent_auth <<<"$old")" = "$(grep -v pam_ssh_agent_auth <<<"$new")" ] \
+    || die "refusing to write $file: the edit would change more than its pam_ssh_agent_auth lines"
+  # …and they are exactly the wanted lines, directly above common-auth.
+  i="$(grep -n -m1 '^[[:space:]]*@include[[:space:]]\+common-auth' <<<"$new" | cut -d: -f1)"
+  [ "$(sed -n "$((i - $#)),$((i - 1))p" <<<"$new")" = "$(printf '%s\n' "$@")" ] \
+    || die "refusing to write $file: the new lines would not sit directly above @include common-auth"
+  backup "$file"
+  write_file "$file" 0644 "$new"
+  audit "edited $file: $(IFS='|'; echo "$*")"
+  PAM_CHANGED=1
+}
+
+pam_module_ok() {
+  local so
+  so="$(dpkg -L libpam-ssh-agent-auth 2>/dev/null | grep '/pam_ssh_agent_auth\.so$' | head -n 1)"
+  [ -n "$so" ] && [ -f "$so" ]
+}
+
+shared_live() { [ -f "$SHARED_KEYS" ]; }
+
+init_done() { [ -d "$KEYS_DIR" ] && pam_has_line "$PAM_SUDO" "$PERUSER_LINE"; }
+need_init() { init_done || die "admin access is not set up here yet: run Init first (host-config nonint init)"; }
+
+# Lines sudo's PAM files should carry now: the per-user files, and the shared
+# file until drop-shared retires it.
+init_block() {
+  echo "$PERUSER_LINE"
+  if shared_live; then echo "$SHARED_LINE"; fi
+}
+
+# --- Dead-man restore -------------------------------------------------------------
+# For the two operations that take the shared key file out of sudo's PAM
+# stack: if this session dies part way, a timer puts every file back.
+RESTORE_UNIT=""
+arm_restore() {  # arm_restore <path>... — the files to put back
+  local path script="$RUN_BACKUP/restore.sh"
+  {
+    echo '#!/bin/sh'
+    echo "# Written by host-config: puts back what $RUN_BACKUP holds."
+    for path in "$@"; do
+      printf "cp -a '%s' '%s.hcr' && mv -f '%s.hcr' '%s'\n" \
+        "$RUN_BACKUP/files$path" "$(dirname "$path")/.${path##*/}" \
+        "$(dirname "$path")/.${path##*/}" "$path"
+    done
+    printf "[ -e '%s' ] && mv -f '%s' '%s'\n" \
+      "$KEYS_DIR/$NEG_NAME" "$KEYS_DIR/$NEG_NAME" "$KEYS_DIR/${NEG_USER:-$NEG_NAME}"
+    echo "logger -t $TOOL -p authpriv.notice 'restored from $RUN_BACKUP'"
+    echo 'exit 0'
+  } > "$script"
+  chmod 0700 "$script"
+  RESTORE_UNIT="host-config-restore-$(basename "$RUN_BACKUP")"
+  systemd-run --quiet --unit="$RESTORE_UNIT" --on-active=10m /bin/sh "$script" \
+    || die "could not arm the restore timer; nothing was changed"
+  trap restore_now EXIT
+  trap 'restore_now; exit 130' INT TERM
+}
+
+restore_now() {
+  [ -n "$RESTORE_UNIT" ] || return 0
+  sh "$RUN_BACKUP/restore.sh"
+  disarm_restore
+}
+
+disarm_restore() {
+  [ -n "$RESTORE_UNIT" ] || return 0
+  systemctl stop "$RESTORE_UNIT.timer" 2>/dev/null || true
+  systemctl reset-failed "$RESTORE_UNIT.service" 2>/dev/null || true
+  RESTORE_UNIT=""
+  trap - EXIT INT TERM
+}
+
+# --- Bootstrap and the monitoring agent -------------------------------------------
+# Both are standalone scripts kept under ansible/files/: the agent installer is
+# also the payload CT 100 wraps for inference nodes
+# (templates/monitor-agent-install.sh.j2), and the bootstrap is long enough to
+# keep on its own. host-config is how they are run.
+nonint_bootstrap() {
+  [ $# -le 1 ] || usage
+  [ $# -eq 0 ] || [[ "$1" =~ ^[0-9]+$ ]] || die "the CTID must be a number (got '$1')"
+  exec "$REPO/ansible/files/bootstrap-host.sh" "$@"
+}
+
+nonint_install_monitor_agent() {
+  [ $# -le 1 ] || usage
+  [ $# -eq 0 ] || [[ "$1" =~ ^[0-9]+$ ]] || die "the CTID must be a number (got '$1')"
+  exec "$REPO/ansible/files/install-monitor-agent.sh" "$@"
+}
+
+# --- Init -----------------------------------------------------------------------
+init_packages() {
+  local pkg missing=()
+  for pkg in sudo libpam-ssh-agent-auth; do
+    dpkg-query -W -f '${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' \
+      || missing+=("$pkg")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    DEBIAN_FRONTEND=noninteractive apt-get -qq update
+    DEBIAN_FRONTEND=noninteractive apt-get -qq -y install "${missing[@]}"
+    done_ "installed ${missing[*]}"
+    audit "installed ${missing[*]}"
+  else
+    ok "sudo and libpam-ssh-agent-auth are installed"
+  fi
+  pam_module_ok || die "libpam-ssh-agent-auth is installed but pam_ssh_agent_auth.so is not there"
+}
+
+# sudo drops the environment, the agent's socket with it, unless told to keep
+# it. A drop-in sudo can't parse disables sudo for everyone, so it is checked
+# alone, then installed, then checked as part of the whole configuration.
+init_sudoers() {
+  local tmp
+  if [ -f "$SUDOERS_DROPIN" ] \
+      && [ "$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$SUDOERS_DROPIN")" = "$SUDOERS_LINE" ] \
+      && [ "$(stat -c %a:%U "$SUDOERS_DROPIN")" = 440:root ]; then
+    ok "$SUDOERS_DROPIN keeps SSH_AUTH_SOCK"
+    return 0
+  fi
+  tmp="$(mktemp /etc/sudoers.d/.ssh-agent-auth.XXXXXX)"
+  printf '%s\n' "# Managed by corliss-ops (host-config init): sudo keeps the forwarded agent." \
+    "$SUDOERS_LINE" > "$tmp"
+  chmod 0440 "$tmp"
+  if ! visudo -cqf "$tmp"; then
+    rm -f "$tmp"
+    die "visudo refused the drop-in; nothing was changed"
+  fi
+  backup "$SUDOERS_DROPIN"
+  mv -f "$tmp" "$SUDOERS_DROPIN"
+  if ! visudo -cq; then
+    restore_from "$RUN_BACKUP" "$SUDOERS_DROPIN"
+    die "visudo -c failed with the drop-in in place; it was put back as it was"
+  fi
+  done_ "$SUDOERS_DROPIN written (visudo -c passes)"
+  audit "wrote $SUDOERS_DROPIN"
+}
+
+init_keys_dir() {
+  if [ -d "$KEYS_DIR" ]; then
+    ok "$KEYS_DIR exists"
+  else
+    install -d -m 0755 -o root -g root "$KEYS_DIR"
+    done_ "$KEYS_DIR created"
+    audit "created $KEYS_DIR"
+  fi
+}
+
+# Each key in the shared file goes to the per-user file of the one admin whose
+# authorized_keys holds it. Never a guess: a key nobody, or several, hold is
+# reported and stays only in the shared file.
+init_migrate() {
+  local line blob fp member owners
+  if ! shared_live; then
+    ok "no shared key file to migrate"
+    return 0
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    blob="$(key_blob "$line")"
+    if [ -z "$blob" ]; then
+      warn "a line in $SHARED_KEYS is not a key this host accepts; left as it is"
+      continue
+    fi
+    fp="$(line_fp "$line")"
+    owners=()
+    while IFS= read -r member; do
+      blob_in_file "$blob" "$(user_home "$member")/.ssh/authorized_keys" && owners+=("$member")
+    done < <(sudo_members)
+    if [ "${#owners[@]}" -eq 1 ]; then
+      keys_file_add "$KEYS_DIR/${owners[0]}" "$line"
+      if [ "$KEYS_ADDED" = 1 ]; then
+        done_ "shared key $fp → $KEYS_DIR/${owners[0]}"
+        audit "migrated shared key $fp to $KEYS_DIR/${owners[0]}"
+      else
+        ok "shared key $fp is in $KEYS_DIR/${owners[0]}"
+      fi
+    elif [ "${#owners[@]}" -eq 0 ]; then
+      warn "shared key $fp is in no sudo account's authorized_keys: left only in $SHARED_KEYS"
+    else
+      warn "shared key $fp is in several accounts' authorized_keys (${owners[*]}): left only in $SHARED_KEYS"
+    fi
+  done < "$SHARED_KEYS"
+}
+
+init_pam() {
+  local file
+  mapfile -t block < <(init_block)
+  while IFS= read -r file; do
+    pam_apply "$file" "${block[@]}"
+    if [ "$PAM_CHANGED" = 1 ]; then
+      done_ "$file: sudo by key ($(shared_live && echo 'per-user files, then the shared file' || echo 'per-user files'))"
+    else
+      ok "$file already asks the agent"
+    fi
+  done < <(pam_targets)
+  if [ -f "$PAM_SUDO_I" ] && ! grep -q common-auth "$PAM_SUDO_I"; then
+    ok "$PAM_SUDO_I has no auth stack of its own"
+  fi
+}
+
+sshd_password_off() {
+  local t
+  t="$(sshd -T 2>/dev/null)" || return 1
+  grep -qx 'passwordauthentication no' <<<"$t" && grep -qx 'kbdinteractiveauthentication no' <<<"$t"
+}
+
+# Someone can still get in once passwords are off.
+some_key_login() {
+  local member
+  while IFS= read -r member; do
+    [ -n "$(fingerprints "$(user_home "$member")/.ssh/authorized_keys")" ] && return 0
+  done < <(sudo_members)
+  [ -n "$(fingerprints /root/.ssh/authorized_keys)" ]
+}
+
+# Named 00- like the hand-made file on Heron and Ronchamp: sshd keeps the first
+# value it reads, and drop-ins are read in name order. Restart, never reload
+# (docs/gotchas.md: a socket-activated sshd dies on SIGHUP).
+init_sshd() {
+  sshd -T >/dev/null || die "sshd -T fails, so the effective SSH config can't be read; fix that first"
+  if sshd_password_off; then
+    ok "password SSH is off (sshd -T)"
+    return 0
+  fi
+  some_key_login || die "no sudo account (and not root) has a login key here: turning password SSH off would lock everyone out. Add an admin first"
+  backup "$SSHD_DROPIN"
+  write_file "$SSHD_DROPIN" 0644 "# Managed by corliss-ops (host-config init). Keys only.
+PasswordAuthentication no
+KbdInteractiveAuthentication no"
+  if ! sshd -t; then
+    restore_from "$RUN_BACKUP" "$SSHD_DROPIN"
+    die "sshd -t failed with $SSHD_DROPIN; it was put back as it was"
+  fi
+  systemctl try-restart ssh.service
+  if sshd_password_off; then
+    done_ "password SSH turned off ($SSHD_DROPIN)"
+    audit "turned password SSH off ($SSHD_DROPIN)"
+  else
+    warn "$SSHD_DROPIN is in place but sshd -T still allows passwords: an earlier file turns it on"
+  fi
+}
+
+# The repo's bin/ on root's PATH, as on CT 100, and a link in /usr/local/sbin
+# so `sudo host-config` works too: sudo's secure_path ignores profile.d.
+init_path() {
+  local hook
+  hook="# Managed by corliss-ops (host-config init): the repo's bin/ on PATH.
+case \":\$PATH:\" in
+  *:$REPO/bin:*) ;;
+  *) export PATH=\"$REPO/bin:\$PATH\" ;;
+esac"
+  if [ "$(cat "$PROFILE_HOOK" 2>/dev/null)" != "$hook" ]; then
+    write_file "$PROFILE_HOOK" 0644 "$hook"
+    done_ "$PROFILE_HOOK puts $REPO/bin on PATH"
+  fi
+  grep -q "$PROFILE_HOOK" /etc/bash.bashrc \
+    || printf '%s\n' "[ -r $PROFILE_HOOK ] && . $PROFILE_HOOK" >> /etc/bash.bashrc
+  if [ "$(readlink "$SBIN_LINK" 2>/dev/null)" != "$SELF" ]; then
+    ln -sfn "$SELF" "$SBIN_LINK"
+    done_ "$SBIN_LINK → $SELF"
+  fi
+  ok "host-config is on PATH"
+}
+
+nonint_init() {
+  parse_flags "$@"
+  [ "${#ARGS[@]}" -eq 0 ] || usage
+  cat <<EOF
+Init sets up admin access on $(hostname): sudo approved by each admin's SSH
+key through their forwarded agent, and SSH by key only. It adopts what is
+already here and changes only what is missing.
+
+Before it runs, keep a SECOND session open as root (sudo -i). If sudo breaks,
+that session is the way back: host-config nonint rollback.
+
+EOF
+  confirm "Is a root session open in another window?" || die "nothing was changed"
+  lock
+  load_key_types
+  init_packages
+  init_sudoers
+  init_keys_dir
+  init_migrate
+  init_pam
+  init_sshd
+  init_path
+  echo
+  [ -z "$RUN_BACKUP" ] || echo "Backed up first: $RUN_BACKUP"
+  echo "Now, from a second session as your own account: sudo host-config nonint test"
+}
+
+# --- Add ------------------------------------------------------------------------
+# add_apply <user> — create or keep the account and install the checked key
+# (KEY_*) for login and for sudo.
+add_apply() {
+  local user="$1" home ak
+  need_init
+  lock
+  if id "$user" >/dev/null 2>&1; then
+    usermod -aG sudo "$user"
+    ok "account $user exists; in the sudo group"
+  else
+    # '*': no password, which is not the same as locked ('!').
+    useradd -m -s /bin/bash -G sudo -p '*' "$user"
+    done_ "account $user created: sudo group, no password"
+    audit "created account $user"
+  fi
+  home="$(user_home "$user")"
+  ak="$home/.ssh/authorized_keys"
+  # The home is the user's, so the user writes it: root never follows a link
+  # someone else controls. A direct append of one line, never an editor, and
+  # a missing final newline is fixed first so two keys never share a line.
+  [ ! -L "$home/.ssh" ] && [ ! -L "$ak" ] || die "$home/.ssh or its authorized_keys is a symlink; not writing through it"
+  runuser -u "$user" -- install -d -m 0700 "$home/.ssh"
+  if blob_in_file "$(key_blob "$KEY_LINE")" "$ak"; then
+    ok "the key is already in $ak"
+  else
+    runuser -u "$user" -- sh -c 'umask 077
+      if [ -s "$2" ] && [ -n "$(tail -c 1 "$2")" ]; then echo >> "$2"; fi
+      printf "%s\n" "$1" >> "$2"' sh "$KEY_LINE" "$ak"
+    done_ "key added to $ak"
+  fi
+  runuser -u "$user" -- chmod 0600 "$ak"
+
+  keys_file_add "$KEYS_DIR/$user" "$KEY_LINE"
+  [ "$KEYS_ADDED" = 1 ] && done_ "key added to $KEYS_DIR/$user" || ok "the key is already in $KEYS_DIR/$user"
+  if shared_live && pam_has_line "$PAM_SUDO" "$SHARED_LINE"; then
+    keys_file_add "$SHARED_KEYS" "$KEY_LINE"
+    [ "$KEYS_ADDED" = 1 ] && done_ "key added to $SHARED_KEYS (until drop-shared)"
+  fi
+
+  # Read back what sshd and the PAM module will read.
+  echo
+  echo "Installed, as ssh-keygen reads them:"
+  echo "  login ($ak):"
+  fingerprints "$ak" | sed 's/^/    /'
+  echo "  sudo ($KEYS_DIR/$user):"
+  fingerprints "$KEYS_DIR/$user" | sed 's/^/    /'
+  fingerprints "$ak" | grep -qF " $KEY_FP " || die "ssh-keygen does not find $KEY_FP in $ak"
+  fingerprints "$KEYS_DIR/$user" | grep -qF " $KEY_FP " || die "ssh-keygen does not find $KEY_FP in $KEYS_DIR/$user"
+  audit "added key $KEY_FP ($KEY_DESC) for $user; fingerprint confirmed on a call"
+  echo
+  echo "$user can log in with this key, and sudo asks their agent for it."
+}
+
+nonint_add() {
+  local user problem text tail typed
+  [ $# -eq 1 ] || usage
+  user="$1"
+  problem="$(account_problem "$user")"
+  [ -z "$problem" ] || die "$problem"
+  need_init
+  load_key_types
+  [ ! -t 0 ] || echo "Paste $user's public key (one line), then press Enter and Ctrl-D:" >&2
+  text="$(cat)"
+  problem="$(key_check "$text")" || die "$problem"
+  key_check "$text"
+  [ -r /dev/tty ] || die "add needs a person at a terminal: the fingerprint is checked on a call"
+  tail="${KEY_FP: -8}"
+  cat <<EOF
+
+  account      $user
+  key          $KEY_DESC${KEY_COMMENT:+  $KEY_COMMENT}
+  fingerprint  $KEY_FP
+
+On a call with $user, have them read the fingerprint of the key they mean to
+use (Secretive shows it; or: ssh-keygen -lf <key>.pub). Type its LAST 8
+characters as they read them out.
+EOF
+  read -r -p "Last 8 characters: " typed </dev/tty || true
+  [ "$typed" = "$tail" ] || die "that does not match $KEY_FP; nothing was changed"
+  add_apply "$user"
+}
+
+# --- Remove ---------------------------------------------------------------------
+# Every key the account holds, for login or sudo.
+user_blobs() {
+  { file_blobs "$(user_home "$1" 2>/dev/null)/.ssh/authorized_keys"; file_blobs "$KEYS_DIR/$1"; } | sort -u
+}
+
+# Keys in the shared file that are the user's and no other admin's.
+shared_blobs_of() {
+  local user="$1" blob member others
+  shared_live || return 0
+  others="$(while IFS= read -r member; do
+    [ "$member" = "$user" ] || user_blobs "$member"
+  done < <(sudo_members))"
+  while IFS= read -r blob; do
+    [ -n "$blob" ] || continue
+    blob_in_file "$blob" "$SHARED_KEYS" && ! grep -qxF "$blob" <<<"$others" && echo "$blob"
+  done < <(user_blobs "$user")
+  return 0
+}
+
+# Other admins who would still have a sudo key.
+other_sudo_admins() {
+  local member
+  while IFS= read -r member; do
+    [ "$member" != "$1" ] || continue
+    if [ -n "$(fingerprints "$KEYS_DIR/$member")" ]; then echo "$member"; continue; fi
+    if shared_live; then
+      while IFS= read -r blob; do
+        blob_in_file "$blob" "$SHARED_KEYS" && { echo "$member"; break; }
+      done < <(user_blobs "$member")
+    fi
+  done < <(sudo_members)
+}
+
+remove_plan() {
+  local user="$1" home
+  home="$(user_home "$user" 2>/dev/null || true)"
+  echo "Remove $user:"
+  if [ -n "$home" ] && [ -s "$home/.ssh/authorized_keys" ]; then
+    echo "  login keys ($home/.ssh/authorized_keys):"
+    fingerprints "$home/.ssh/authorized_keys" | sed 's/^/    /'
+  fi
+  if [ -s "$KEYS_DIR/$user" ]; then
+    echo "  sudo keys ($KEYS_DIR/$user):"
+    fingerprints "$KEYS_DIR/$user" | sed 's/^/    /'
+  fi
+  if [ -n "$(shared_blobs_of "$user")" ]; then
+    echo "  and the same keys from $SHARED_KEYS"
+  fi
+  if id "$user" >/dev/null 2>&1; then
+    echo "  then end their sessions and delete the account. ${home:-Its home} is kept."
+  fi
+}
+
+nonint_remove() {
+  local user home blobs removed=()
+  parse_flags "$@"
+  [ "${#ARGS[@]}" -eq 1 ] || usage
+  user="${ARGS[0]}"
+  [[ "$user" =~ $NAME_RE ]] && [ "$user" != root ] || die "'$user' is not an admin account name"
+  load_key_types
+  if ! id "$user" >/dev/null 2>&1 && [ ! -e "$KEYS_DIR/$user" ]; then
+    die "there is no account $user and no sudo keys for it"
+  fi
+  if id "$user" >/dev/null 2>&1 && [ "$(id -u "$user")" -lt 1000 ]; then
+    die "$user is a system account"
+  fi
+  [ "$user" != "${SUDO_USER:-}" ] || die "you are running this from $user: remove it from another admin's session"
+  if [ -z "$(other_sudo_admins "$user")" ] && [ "$FORCE" != 1 ]; then
+    die "no other admin would have a sudo key here. The host console would be the only way back. Pass --force if that is what you want"
+  fi
+  remove_plan "$user"
+  echo
+  confirm "Remove $user?" || die "nothing was changed"
+  lock
+  home="$(user_home "$user" 2>/dev/null || true)"
+  if id "$user" >/dev/null 2>&1; then
+    loginctl terminate-user "$user" 2>/dev/null || true
+    pkill -KILL -u "$user" 2>/dev/null || true
+    sleep 1
+  fi
+  mapfile -t blobs < <(shared_blobs_of "$user")
+  if [ "${#blobs[@]}" -gt 0 ]; then
+    keys_file_drop "$SHARED_KEYS" "${blobs[@]}"
+    removed+=("${#blobs[@]} key(s) from $SHARED_KEYS")
+  fi
+  if [ -e "$KEYS_DIR/$user" ]; then
+    backup "$KEYS_DIR/$user"
+    rm -f "$KEYS_DIR/$user"
+    removed+=("$KEYS_DIR/$user")
+  fi
+  # Gone, not just orphaned: a later account of the same name would reuse the
+  # home and its keys.
+  if [ -n "$home" ] && [ -f "$home/.ssh/authorized_keys" ] && [ ! -L "$home/.ssh/authorized_keys" ]; then
+    backup "$home/.ssh/authorized_keys"
+    rm -f "$home/.ssh/authorized_keys"
+    removed+=("$home/.ssh/authorized_keys")
+  fi
+  if id "$user" >/dev/null 2>&1; then
+    userdel "$user" || die "userdel $user failed; its keys are already removed"
+    removed+=("account $user (home kept at $home)")
+  fi
+  audit "removed $user: $(IFS=';'; echo "${removed[*]}")"
+  echo
+  echo "Removed:"
+  printf '  %s\n' "${removed[@]}"
+  [ -z "$RUN_BACKUP" ] || echo "Backed up first: $RUN_BACKUP"
+}
+
+# --- List -----------------------------------------------------------------------
+nonint_list() {
+  local user home ak listed=() any=0
+  [ $# -eq 0 ] || usage
+  load_key_types
+  if ! init_done; then
+    echo "Admin access is not set up here yet (host-config nonint init)."
+  elif shared_live; then
+    echo "Sudo keys: per-user files in $KEYS_DIR, and the shared file $SHARED_KEYS until drop-shared."
+  else
+    echo "Sudo keys: per-user files in $KEYS_DIR."
+  fi
+  while IFS= read -r user; do
+    any=1
+    listed+=("$user")
+    home="$(user_home "$user")"
+    ak="$home/.ssh/authorized_keys"
+    echo
+    echo "$user"
+    if [ -n "$(fingerprints "$ak")" ]; then
+      fingerprints "$ak" | sed 's/^/  login  /'
+    else
+      echo "  login  (no key: cannot log in)"
+    fi
+    if [ -n "$(fingerprints "$KEYS_DIR/$user")" ]; then
+      fingerprints "$KEYS_DIR/$user" | sed 's/^/  sudo   /'
+    else
+      echo "  sudo   (no per-user key file)"
+    fi
+    while IFS= read -r blob; do
+      [ -n "$blob" ] || continue
+      blob_in_file "$blob" "$ak" || warn "$user: a sudo key that is not one of their login keys"
+    done < <(file_blobs "$KEYS_DIR/$user")
+    if shared_live; then
+      while IFS= read -r blob; do
+        [ -n "$blob" ] || continue
+        blob_in_file "$blob" "$SHARED_KEYS" && echo "  shared $(grep -F "$blob" "$SHARED_KEYS" | head -n 1 | ssh-keygen -lf /dev/stdin 2>/dev/null)"
+      done < <(file_blobs "$ak")
+    fi
+  done < <(sudo_members)
+  [ "$any" = 1 ] || echo "No accounts in the sudo group."
+  if [ -d "$KEYS_DIR" ]; then
+    for f in "$KEYS_DIR"/*; do
+      [ -e "$f" ] || continue
+      [[ " ${listed[*]} " == *" ${f##*/} "* ]] || warn "$f belongs to no sudo account"
+    done
+  fi
+}
+
+# --- Test -----------------------------------------------------------------------
+nonint_test() {
+  local user sock t0 agent_fps sudo_fps fp matched=0 failed=0 opt
+  [ $# -le 1 ] || usage
+  user="$(pick_admin "${1:-}")"
+  sock="$(need_socket "$user")"
+  load_key_types
+  echo "Admin:  $user"
+  echo "Agent:  $sock"
+  agent_fps="$(runuser -u "$user" -- env SSH_AUTH_SOCK="$sock" ssh-add -l 2>&1)" \
+    || die "the agent did not answer ssh-add -l: $agent_fps"
+  echo "$agent_fps" | sed 's/^/  agent  /'
+  sudo_fps="$(fingerprints "$KEYS_DIR/$user")"
+  if shared_live; then sudo_fps="$sudo_fps
+$(fingerprints "$SHARED_KEYS")"; fi
+  while IFS= read -r fp; do
+    [ -n "$fp" ] || continue
+    if grep -qF " $fp " <<<"$sudo_fps"; then
+      echo "  match  $fp is a sudo key for $user"
+      matched=1
+    fi
+  done < <(awk '{ print $2 }' <<<"$agent_fps")
+  [ "$matched" = 1 ] || warn "none of the agent's keys is a sudo key for $user ($KEYS_DIR/$user)"
+  echo
+  t0="$(date +%s)"
+  for opt in "" -i; do
+    [ -z "$opt" ] || [ "$(pam_targets | grep -c sudo-i)" -gt 0 ] || continue
+    echo "sudo -k; sudo $opt true  as $user — approve the prompt on your Mac…"
+    if sudo_check "$user" "$sock" ${opt:+"$opt"}; then
+      echo "  PASS  sudo ${opt:+$opt }by key"
+    else
+      echo "  FAIL  sudo ${opt:+$opt }by key"
+      failed=1
+    fi
+  done
+  echo
+  echo "pam_ssh_agent_auth in the journal:"
+  module_lines_since "$t0" | sed 's/^/  /'
+  [ "$failed" = 0 ] || die "sudo by key failed for $user"
+}
+
+# --- Per-user key files: prove, then drop the shared file ---------------------------
+# Whether libpam-ssh-agent-auth expands %u in file= was not verified when this
+# was written. prove-peruser shows it on this host, with the per-user line
+# alone in sudo's stack: the admin's own file must approve them, and the same
+# key under another account's name must not. Everything is put back at the
+# end, and by a timer if this session dies first.
+NEG_USER=""
+nonint_prove_peruser() {
+  local user sock version pos neg t0
+  parse_flags "$@"
+  [ "${#ARGS[@]}" -le 1 ] || usage
+  user="$(pick_admin "${ARGS[0]:-}")"
+  need_init
+  sock="$(need_socket "$user")"
+  load_key_types
+  [ -s "$KEYS_DIR/$user" ] || die "$user has no $KEYS_DIR/$user to test with"
+  [ ! -e "$KEYS_DIR/%u" ] || die "$KEYS_DIR has a file literally named %u, which would fake the result: remove it first"
+  [ ! -e "$KEYS_DIR/$NEG_NAME" ] || die "$KEYS_DIR/$NEG_NAME is left from an earlier run: move it back to its owner's name first"
+  cat <<EOF
+For about a minute, sudo on $(hostname) will accept only per-user key files:
+the shared file and passwords stay as they are, but sudo stops reading the
+shared file. Keep a root session open. Everything is put back at the end, or
+by a timer in 10 minutes if this session dies.
+
+Two sudo checks run as $user, each a Touch ID prompt: the first should pass,
+and the second (the key moved to another name) should be refused.
+
+EOF
+  confirm "Run the test?" || die "nothing was changed"
+  lock
+  backup "$PAM_SUDO"
+  backup "$KEYS_DIR/$user"
+  NEG_USER="$user"
+  arm_restore "$PAM_SUDO"
+  pam_apply "$PAM_SUDO" "$PERUSER_LINE debug"
+  t0="$(date +%s)"
+
+  echo "1. $KEYS_DIR/$user in place: sudo should pass. Approve the prompt…"
+  if sudo_check "$user" "$sock"; then pos=pass; else pos=fail; fi
+  echo "   $pos"
+  mv "$KEYS_DIR/$user" "$KEYS_DIR/$NEG_NAME"
+  echo "2. The same key as $KEYS_DIR/$NEG_NAME: sudo should be refused. Approve the prompt if one comes…"
+  if sudo_check "$user" "$sock"; then neg=pass; else neg=fail; fi
+  mv "$KEYS_DIR/$NEG_NAME" "$KEYS_DIR/$user"
+  echo "   $neg"
+
+  restore_now
+  pam_has_line "$PAM_SUDO" "$PERUSER_LINE" || die "the PAM file was not put back: restore it from $RUN_BACKUP now"
+  echo "Put back: $PAM_SUDO"
+  echo
+  echo "pam_ssh_agent_auth in the journal:"
+  module_lines_since "$t0" | sed 's/^/  /'
+  echo
+  version="$(dpkg-query -W -f '${Version}' libpam-ssh-agent-auth)"
+  if [ "$pos" = pass ] && [ "$neg" = fail ]; then
+    audit "prove-peruser passed for $user (libpam-ssh-agent-auth $version)"
+    echo "PROVEN on $(hostname): libpam-ssh-agent-auth $version expands %u. A key"
+    echo "approves sudo only for the account its file is named after."
+    echo "Next, when you are ready: host-config nonint drop-shared"
+  else
+    audit "prove-peruser FAILED for $user (libpam-ssh-agent-auth $version): own file $pos, other name $neg"
+    die "NOT proven (own file: $pos, should pass; other name: $neg, should fail). Keep the shared file."
+  fi
+}
+
+nonint_drop_shared() {
+  local user sock blob fp missing=() file
+  parse_flags "$@"
+  [ "${#ARGS[@]}" -le 1 ] || usage
+  shared_live || die "$SHARED_KEYS is already retired: nothing to do"
+  user="$(pick_admin "${ARGS[0]:-}")"
+  need_init
+  sock="$(need_socket "$user")"
+  load_key_types
+  while IFS= read -r blob; do
+    [ -n "$blob" ] || continue
+    if ! cat "$KEYS_DIR"/* 2>/dev/null | grep -qF "$blob"; then
+      fp="$(grep -F "$blob" "$SHARED_KEYS" | head -n 1 | ssh-keygen -lf /dev/stdin 2>/dev/null | awk '{ print $2 }')"
+      missing+=("$fp")
+    fi
+  done < <(file_blobs "$SHARED_KEYS")
+  [ "${#missing[@]}" -eq 0 ] || die "these shared keys are in no per-user file, so they would stop approving sudo: ${missing[*]}. Add them (Add Admin), or run init to migrate them, first"
+  cat <<EOF
+This takes $SHARED_KEYS out of sudo's PAM stack, so each key approves sudo
+only for its own account. Then sudo is checked as $user (a Touch ID prompt).
+If that fails, everything is put back at once.
+
+Run prove-peruser on this host first, or on Ronchamp with the same
+libpam-ssh-agent-auth version ($(dpkg-query -W -f '${Version}' libpam-ssh-agent-auth)).
+
+EOF
+  confirm "Retire the shared key file?" || die "nothing was changed"
+  lock
+  mapfile -t files < <(pam_targets)
+  for file in "${files[@]}"; do backup "$file"; done
+  backup "$SHARED_KEYS"
+  arm_restore "${files[@]}"
+  for file in "${files[@]}"; do pam_apply "$file" "$PERUSER_LINE"; done
+  echo "sudo -k; sudo true  as $user, per-user files only. Approve the prompt…"
+  if ! sudo_check "$user" "$sock"; then
+    restore_now
+    die "sudo by key failed without the shared file: the PAM files were put back. Run prove-peruser here"
+  fi
+  disarm_restore
+  rm -f "$SHARED_KEYS"
+  audit "retired $SHARED_KEYS; sudo reads $KEYS_DIR/%u only"
+  echo "Done. Sudo reads $KEYS_DIR/<user> only. The shared file is kept in $RUN_BACKUP."
+}
+
+# --- Rollback -------------------------------------------------------------------
+nonint_rollback() {
+  local dir path sshd=0
+  [ $# -le 1 ] || usage
+  if [ $# -eq 0 ]; then
+    [ -d "$BACKUP_ROOT" ] && [ -n "$(ls -A "$BACKUP_ROOT")" ] || { echo "No backups."; return 0; }
+    echo "Backups, newest last. Restore one with: host-config nonint rollback <name>"
+    for dir in "$BACKUP_ROOT"/*/; do
+      dir="${dir%/}"
+      echo "  ${dir##*/}"
+      (cd "$dir" && find files -type f 2>/dev/null | sed 's|^files|      |')
+      sed 's/^/      (absent) /' "$dir/absent"
+    done
+    return 0
+  fi
+  dir="$BACKUP_ROOT/$1"
+  [ -d "$dir" ] && [[ "$1" != */* ]] || die "no backup named $1"
+  echo "Restore these from $1:"
+  (cd "$dir" && find files -type f | sed 's|^files|  |')
+  sed 's/^/  (delete) /' "$dir/absent"
+  confirm "Restore?" || die "nothing was changed"
+  lock
+  while IFS= read -r path; do
+    restore_from "$dir" "$path"
+    [[ "$path" == /etc/ssh/* ]] && sshd=1
+  done < <(cd "$dir" && find files -type f | sed 's|^files||'; cat "$dir/absent")
+  visudo -cq || warn "visudo -c fails after the restore: fix /etc/sudoers.d by hand from the root session"
+  if [ "$sshd" = 1 ]; then
+    if sshd -t; then systemctl try-restart ssh.service; else warn "sshd -t fails after the restore; sshd was not restarted"; fi
+  fi
+  audit "rolled back to $1"
+  echo "Restored. Check sudo from a second session: host-config nonint test"
+}
+
+# --- Interactive mode -----------------------------------------------------------
+calc_wt_size() {
+  WT_WIDTH="$(tput cols 2>/dev/null || echo 80)"
+  WT_MAX_HEIGHT=$(( $(tput lines 2>/dev/null || echo 24) - 2 ))
+  [ "$WT_WIDTH" -gt 78 ] && WT_WIDTH=78
+  return 0
+}
+
+box_height() {  # box_height <text> <chrome>
+  local height=$(( $(wc -l <<<"$1") + $2 ))
+  [ "$height" -gt "$WT_MAX_HEIGHT" ] && height="$WT_MAX_HEIGHT"
+  echo "$height"
+}
+
+msgbox() {  # msgbox <title> <text>
+  whiptail --backtitle "$BACKTITLE" --title "$1" --scrolltext \
+    --msgbox "$2" "$(box_height "$2" 7)" "$WT_WIDTH"
+}
+
+ask() {  # ask <title> <prompt> <default>
+  whiptail --backtitle "$BACKTITLE" --title "$1" \
+    --inputbox "$2" "$(box_height "$2" 8)" "$WT_WIDTH" "$3" 3>&1 1>&2 2>&3
+}
+
+yesno() {  # yesno <title> <yes button> <text>
+  whiptail --backtitle "$BACKTITLE" --title "$1" --yes-button "$2" --no-button Back \
+    --yesno "$3" "$(box_height "$3" 7)" "$WT_WIDTH"
+}
+
+pause() { read -r -p "Press Enter to return to the menu. " </dev/tty || true; }
+
+# in_terminal <command>… — leave whiptail for a command whose output is the
+# report, as scn-config does for a playbook run.
+in_terminal() {
+  clear
+  # The action runs in a subshell that stops at its first failure. Written as
+  # a plain statement on purpose: after `||` or inside an `if`, bash switches
+  # set -e off for everything the command runs, a subshell's own `set -e`
+  # included.
+  set +e
+  ( set -e; "$@" )
+  set -e
+  echo
+  pause
+}
+
+# capture <command>… — the same, output into CAPTURED for a dialog.
+CAPTURED=""
+capture() {
+  set +e
+  CAPTURED="$( set -e; "$@" 2>&1 )"
+  set -e
+  return 0
+}
+
+do_bootstrap_menu() {
+  yesno "Bootstrap" "Run" "Build the control node, CT 100: Proxmox's apt repositories,
+the internal network (vmbr1 and NAT), the container, Ansible and the repo
+in it, and the API token it builds everything else with.
+
+The first thing to run on a new host, and safe to run again." || return 0
+  in_terminal nonint_bootstrap
+}
+
+do_init_menu() {
+  yesno "Init Admin Access" "Run" "Set up admin access: sudo approved by each admin's SSH key
+through their forwarded agent, and SSH by key only. Adopts what is
+already here and changes only what is missing.
+
+Keep a SECOND session open as root (sudo -i) before you run this.
+If sudo breaks, that session is the way back." || return 0
+  ASSUME_YES=1
+  in_terminal nonint_init
+  ASSUME_YES=0
+}
+
+do_add_menu() {
+  local user problem key text typed
+  user="$(ask "Add Admin" "The account name, one per person, e.g. jsayles" "")" || return 0
+  problem="$(account_problem "$user")"
+  if [ -n "$problem" ]; then msgbox "Add Admin" "$problem"; return 0; fi
+  if ! init_done; then msgbox "Add Admin" "Admin access is not set up here yet: run Init Admin Access first."; return 0; fi
+  load_key_types
+  key="$(ask "Add Admin" "Paste $user's PUBLIC key: one line, starting with its type
+(e.g. ecdsa-sha2-nistp384). Secretive: right-click the key, Copy Public Key." "")" || return 0
+  if ! problem="$(key_check "$key")"; then msgbox "Add Admin" "$problem"; return 0; fi
+  key_check "$key"
+  text="  account      $user
+  key          $KEY_DESC${KEY_COMMENT:+  $KEY_COMMENT}
+  fingerprint  $KEY_FP
+
+On a call with $user, have them read the fingerprint of the key they
+mean to use. Type its LAST 8 characters as they read them out."
+  typed="$(ask "Add Admin" "$text" "")" || return 0
+  if [ "$typed" != "${KEY_FP: -8}" ]; then
+    msgbox "Add Admin" "That does not match $KEY_FP. Nothing was changed."
+    return 0
+  fi
+  capture add_apply "$user"
+  msgbox "Add Admin" "$CAPTURED"
+}
+
+do_remove_menu() {
+  local args=() user choice
+  while IFS= read -r user; do
+    if [ "$user" = "${SUDO_USER:-}" ]; then args+=("$user" " (you)"); else args+=("$user" ""); fi
+  done < <(sudo_members)
+  if [ "${#args[@]}" -eq 0 ]; then msgbox "Remove Admin" "No accounts in the sudo group."; return 0; fi
+  choice="$(whiptail --backtitle "$BACKTITLE" --title "Remove Admin" \
+    --ok-button Select --cancel-button Back --menu "Which admin?" \
+    "$(box_height "" $(( ${#args[@]} / 2 + 8 )))" "$WT_WIDTH" $(( ${#args[@]} / 2 )) \
+    "${args[@]}" 3>&1 1>&2 2>&3)" || return 0
+  load_key_types
+  yesno "Remove Admin" "Remove" "$(remove_plan "$choice" 2>&1)" || return 0
+  ASSUME_YES=1
+  capture nonint_remove "$choice"
+  ASSUME_YES=0
+  msgbox "Remove Admin" "$CAPTURED"
+}
+
+do_peruser_menu() {
+  local choice
+  choice="$(whiptail --backtitle "$BACKTITLE" --title "Per-user Keys" \
+    --ok-button Select --cancel-button Back --menu \
+"Each admin's key should approve sudo for their own account only:
+$KEYS_DIR/<user>. Prove that works here (staging first), then
+retire the shared file $SHARED_KEYS." 14 "$WT_WIDTH" 2 \
+    "prove" " Test per-user key files on this host" \
+    "drop" " Retire the shared key file" 3>&1 1>&2 2>&3)" || return 0
+  case "$choice" in
+    prove) in_terminal nonint_prove_peruser ;;
+    drop) in_terminal nonint_drop_shared ;;
+  esac
+}
+
+do_monitor_menu() {
+  yesno "Monitoring Agent" "Install" "Install or update the Beszel monitoring agent on this host. Its
+inputs (the hub's address, the agent token, the pins) are read from
+CT 100 as data." || return 0
+  in_terminal nonint_install_monitor_agent
+}
+
+interactive() {
+  local choice
+  [ -t 0 ] && [ -t 1 ] || die "the menu needs a terminal — see: host-config nonint"
+  command -v whiptail >/dev/null || die "whiptail is not installed — run: apt-get install whiptail"
+  calc_wt_size
+  while true; do
+    choice="$(whiptail --backtitle "$BACKTITLE" --title "$TITLE" \
+      --ok-button Select --cancel-button Finish \
+      --menu "" 18 "$WT_WIDTH" 8 \
+      "1 Bootstrap" " Build the control node (CT 100)" \
+      "2 Init Admin Access" " Sudo by SSH key, SSH by key only" \
+      "3 Add Admin" " An account from a pasted public key" \
+      "4 Remove Admin" " Keys, sudo and the account" \
+      "5 List Admins" " Each admin and their keys" \
+      "6 Test" " Sudo by key through your forwarded agent" \
+      "7 Per-user Keys" " Prove them, then retire the shared file" \
+      "8 Monitoring Agent" " Install or update the Beszel agent" \
+      3>&1 1>&2 2>&3)" || exit 0
+    case "$choice" in
+      1\ *) do_bootstrap_menu ;;
+      2\ *) do_init_menu ;;
+      3\ *) do_add_menu ;;
+      4\ *) do_remove_menu ;;
+      5\ *) in_terminal nonint_list ;;
+      6\ *) in_terminal nonint_test ;;
+      7\ *) do_peruser_menu ;;
+      8\ *) do_monitor_menu ;;
+    esac
+  done
+}
+
+# --- Dispatch -------------------------------------------------------------------
+case "${1:-}" in
+  "") interactive ;;
+  nonint)
+    shift
+    cmd="${1:-}"
+    [ $# -eq 0 ] || shift
+    case "$cmd" in
+      bootstrap) nonint_bootstrap "$@" ;;
+      init) nonint_init "$@" ;;
+      add) nonint_add "$@" ;;
+      remove) nonint_remove "$@" ;;
+      list) nonint_list "$@" ;;
+      test) nonint_test "$@" ;;
+      prove-peruser) nonint_prove_peruser "$@" ;;
+      drop-shared) nonint_drop_shared "$@" ;;
+      install-monitor-agent) nonint_install_monitor_agent "$@" ;;
+      rollback) nonint_rollback "$@" ;;
+      *) usage ;;
+    esac
+    ;;
+  *) usage ;;
+esac

@@ -6,16 +6,16 @@ that fixes it.
 
 Hard-won lessons with `community.proxmox.proxmox`. The collection is pinned to
 **>=1.6.0** in [`ansible/requirements.yml`](../ansible/requirements.yml), seeded
-by `bootstrap.sh` and re-asserted by the `control_node` role, *not* the 1.3.0
+by `bootstrap-host.sh` and re-asserted by the `control_node` role, *not* the 1.3.0
 bundled with Debian 13's `ansible` 12 (see the timeout lesson). These will recur
 on the remaining service CTs:
 
 - **Never pin the container template's point release.** Proxmox's `pveam` index
   only carries the current build of each template, so the day
   `debian-13-standard_13.6-1` shipped, the pinned `13.1-2` disappeared and a
-  fresh `bootstrap.sh` died at step 6 with `400 Parameter verification failed.
+  fresh `bootstrap-host.sh` died at step 6 with `400 Parameter verification failed.
   template: no such template`. Both consumers now resolve the newest
-  `debian-13-standard_*_amd64.tar.zst` by pattern: `bootstrap.sh` against
+  `debian-13-standard_*_amd64.tar.zst` by pattern: `bootstrap-host.sh` against
   `local` first and the `pveam` index only if `local` has none, and
   `provision.yml` against `local` over the API
   (`proxmox_storage_contents_info`). A host that already holds an older build
@@ -142,7 +142,7 @@ on the remaining service CTs:
 - **Systemd 257 wants nesting.** Unprivileged CTs warn "you may need to enable
   nesting"; without it `tmp.mount`, `run-lock.mount` and `dev-mqueue.mount` fail.
   Every CT gets `nesting=1`: service CTs from `ct_features`, the control node
-  from `bootstrap.sh`.
+  from `bootstrap-host.sh`.
 - **A feature change waits for a restart.** On a running CT, `pct set --features`
   and the module's `update` path both write a pending value. `ct-health.yml`
   reads the current config, so it fails until the CT has restarted.
@@ -151,7 +151,7 @@ on the remaining service CTs:
   Proxmox status: `pveproxy` accepted the request but failed trying to *proxy* it
   to the node named in the call — because that node isn't this host. The cause is
   a stale/wrong `proxmox_node_name`. It's recorded as runtime data from the host's
-  `hostname` by `bootstrap.sh`; fix it in `scn-config` (Cluster Settings,
+  `hostname` by `bootstrap-host.sh`; fix it in `scn-config` (Cluster Settings,
   Proxmox host name) or with `scn-config nonint set-proxmox-host <name>`. With too short an `api_timeout` the same root cause
   instead surfaces as a misleading `read timeout=5` (proxmoxer gives up before
   pveproxy returns the 595).
@@ -189,12 +189,12 @@ On the **Proxmox host** itself:
   line, so a naive `echo 'Enabled: false' >> file` lands *after* that blank
   line — outside the stanza — and is silently ignored; the repo stays enabled
   and `apt-get update` keeps throwing 401s with no error pointing at the
-  cause. `bootstrap.sh` instead inserts the field inside the stanza (before
+  cause. `bootstrap-host.sh` instead inserts the field inside the stanza (before
   `Types:`) with a guarded `sed`, which is also idempotent across re-runs.
 - **The "No valid subscription" nag comes back after every upgrade.** The popup
   is a client-side check in `proxmox-widget-toolkit`; a one-shot `sed` on
   `proxmoxlib.js` is undone the moment `apt full-upgrade` ships a fresh copy of
-  that package. `bootstrap.sh` instead writes a tiny idempotent patcher
+  that package. `bootstrap-host.sh` instead writes a tiny idempotent patcher
   (`/usr/local/sbin/pve-no-nag`, marker-guarded so re-runs are no-ops) and wires
   it as a dpkg `Post-Invoke` hook (`/etc/apt/apt.conf.d/00-zai-no-nag`), so the
   patch is re-applied automatically after any package operation that replaces the
@@ -487,12 +487,24 @@ Hard-won lessons writing **Ansible tasks** in this repo:
   since clearing every run would report changed and restart the daemon each
   time.
 
-Hard-won lessons provisioning **human accounts** (`add-github-user.yml`):
+Hard-won lessons about **human accounts and SSH**:
 
 - **Forced first-login password change needs a real temp password.** Over SSH
   *key* auth, PAM (`UsePAM yes`, Debian default) asks for the *current* password
-  to authorize the new one — a locked/empty account can't complete the change. So
-  the account is seeded with a printed temp password rather than locked.
+  to authorize the new one — a locked/empty account can't complete the change.
+  (Learned with the retired `github_user` role. host-config's admins have no
+  password at all, and sudo by key needs none.)
+- **sudo keeps the forwarded agent only if told to.** sudo resets the
+  environment, `SSH_AUTH_SOCK` with it, so `pam_ssh_agent_auth` finds no agent
+  and sudo falls back to a password. `Defaults env_keep += "SSH_AUTH_SOCK"` in
+  a sudoers drop-in fixes it, and sudo ignores that drop-in unless it is mode
+  0440. host-config init writes it.
+- **A wrapped key line is silently ignored.** Pasting a public key into an
+  editor can break it across lines, and sshd skips the broken line with no
+  error. Append keys as one line (`>>` or a temp file and rename) and check with
+  `ssh-keygen -lf`. host-config does both.
+- **A stray file in `/etc/pam.d` is a PAM service.** Backups of PAM files go
+  under `/var/lib/corliss-ops/host-config/backups`, never beside the original.
 - **An sshd drop-in only wins if it sorts first.** sshd keeps the *first*
   value it reads for a keyword, and `sshd_config` includes
   `sshd_config.d/*.conf` at its top, in name order. Cloud and Ubuntu images
