@@ -27,7 +27,7 @@ third-party apt repo hits on Debian 13 (see
 | Task | Module | Why |
 | ---- | ------ | --- |
 | Install PostgreSQL | `apt` | `postgresql-{{ postgres_version }}` from Debian; auto-creates the `main` cluster and a stock `postgresql.conf` that already has `include_dir = 'conf.d'`. |
-| Configure listen + encryption | `template` → `conf.d/zz-zai.conf` | `listen_addresses` (**wildcard** — see [Notes](#notes)) + `password_encryption`. `zz-` prefix wins over the stock file. Notifies **restart**: `listen_addresses` is postmaster-context, so a reload would parse it and ignore it. |
+| Configure listen + encryption | `template` → `conf.d/zz-zai.conf` | `listen_addresses` (**wildcard** — see [Notes](#notes)) + `password_encryption` + `ssl = on` (see [Notes](#notes)). `zz-` prefix wins over the stock file. Notifies **restart**: `listen_addresses` is postmaster-context, so a reload would parse it and ignore it. |
 | Deploy `pg_hba.conf` | `template` (`0640 postgres:postgres`) | Full-file auth policy — keeps the local `peer` lines and adds the internal-subnet `scram-sha-256` rule. Notifies **reload** (SIGHUP). |
 | Start + enable | `ansible.builtin.service` | Running now + on boot. |
 | Flush handlers | `meta: flush_handlers` | Bring the server up with the final config *before* validating. |
@@ -75,6 +75,13 @@ ssh root@10.1.1.<ctid> "su - postgres -c \"psql -c 'SELECT version()'\""
   because the CT is `vmbr1`-only with no LAN NIC and `pg_hba.conf` restricts TCP
   to `10.1.1.0/24` under `scram-sha-256` — if either changes, revisit the bind.
   See [Known gotchas](../gotchas.md).
+- **TLS is pinned on, not enforced.** Debian turns `ssl` on with its snakeoil
+  certificate, and every client's default `sslmode=prefer` takes it: on
+  2026-12-07 every connection in `pg_stat_ssl` was TLS 1.3. `zz-zai.conf` pins
+  `ssl = on` so a Debian default cannot quietly drop it. Clients don't check the
+  certificate, and `pg_hba.conf` uses `host`, not `hostssl`, so a client that
+  asks for no TLS still gets in. Moving to `hostssl` needs every client
+  (Corliss included) confirmed on TLS first.
 - **Remote auth is inert on a fresh server.** No role has a password yet, so the
   internal-subnet HBA rule has nothing to authenticate until an app role creates
   a password-bearing role. The `pg_isready` verify confirms the listener is up,
