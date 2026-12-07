@@ -67,8 +67,9 @@ The split between `bin/` and `host/` had also grown by reaction, not design:
    Each file is backed up first and written by temp file plus rename, and
    `rollback` restores a run.
 8. **The shared key file is retired only once per-user files are proven.**
-   Whether `libpam-ssh-agent-auth` 0.10.3 expands `%u` was not verified.
-   `init` puts the per-user line above the shared one (a failed per-user check
+   Whether `libpam-ssh-agent-auth` 0.10.3 expands `%u` was not verified when
+   this was decided. (It does: proven on Ronchamp the same day with
+   0.10.3-11, and Ronchamp's shared file is retired.) `init` puts the per-user line above the shared one (a failed per-user check
    falls through, so nothing breaks). `prove-peruser` tests it with the
    per-user line alone (pass with the admin's own file, fail with the same key
    under another name), behind a 10-minute restore timer. `drop-shared`

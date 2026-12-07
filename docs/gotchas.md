@@ -503,6 +503,10 @@ Hard-won lessons about **human accounts and SSH**:
   editor can break it across lines, and sshd skips the broken line with no
   error. Append keys as one line (`>>` or a temp file and rename) and check with
   `ssh-keygen -lf`. host-config does both.
+- **`sudo -i` has its own PAM stack on Debian 13.** `/etc/pam.d/sudo-i`
+  includes `common-auth` itself rather than `sudo`, so a key line added only to
+  `/etc/pam.d/sudo` leaves `sudo -i` asking for a password, which an admin
+  without one can't give. host-config edits and tests both.
 - **A stray file in `/etc/pam.d` is a PAM service.** Backups of PAM files go
   under `/var/lib/corliss-ops/host-config/backups`, never beside the original.
 - **An sshd drop-in only wins if it sorts first.** sshd keeps the *first*
