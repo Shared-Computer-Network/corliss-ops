@@ -19,7 +19,9 @@
 # to take out of authorized_keys are known from the node itself: all of a
 # managed file's keys when its user is no longer listed (revoke), and the ones
 # no longer listed for a user who is (dropped, a rotated key). An unmanaged
-# file, made by hand, is never acted on.
+# file, made by hand, is never acted on. Nor is a login key that was never in
+# a managed file (one from before the node was managed): admin_extra_keys
+# only reports it.
 
 import hashlib
 import re
@@ -169,6 +171,25 @@ def admin_unmanaged(sudo_members, keyfiles, admins, revoked, with_password, keys
     return out
 
 
+def admin_extra_keys(results, expected):
+    """Login keys an admin has that host-config didn't publish for them: a key
+    from before the node was managed, or one they added themselves. Reported,
+    never removed: the node has no record that corliss-ops installed them.
+    results are `ssh-keygen -lf authorized_keys` per admin (item.key = user);
+    expected is {user: [fingerprint, ...]}."""
+    out = []
+    for r in results or []:
+        if r.get("skipped") or r.get("rc") != 0:
+            continue
+        user = r["item"]["key"]
+        want = set((expected or {}).get(user, []))
+        for line in r.get("stdout_lines", []):
+            parts = line.split(None, 2)
+            if len(parts) >= 2 and parts[1] not in want:
+                out.append("%s %s" % (user, " ".join(parts[1:])))
+    return out
+
+
 class FilterModule(object):
     def filters(self):
         return {
@@ -179,4 +200,5 @@ class FilterModule(object):
             "admin_problems": admin_problems,
             "admin_ssh_paths": admin_ssh_paths,
             "admin_unmanaged": admin_unmanaged,
+            "admin_extra_keys": admin_extra_keys,
         }
