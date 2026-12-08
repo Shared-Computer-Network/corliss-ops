@@ -507,6 +507,19 @@ Hard-won lessons about **human accounts and SSH**:
   includes `common-auth` itself rather than `sudo`, so a key line added only to
   `/etc/pam.d/sudo` leaves `sudo -i` asking for a password, which an admin
   without one can't give. host-config edits and tests both.
+- **`libpam-ssh-agent-auth` is in universe on Ubuntu.** A 24.04 node without
+  universe has no candidate for it, and apt's error doesn't say why.
+  `tasks/sudo_by_key.yml` checks `apt-cache policy` first and says where to
+  look. Debian 13 has it in main.
+- **A `{% for %}` template in `set_fact` gives a string on ansible-core 2.19.**
+  Only a single `{{ expression }}` keeps its type; a template with statements
+  renders to text, so a list built that way is `"[]"` and `length == 0` is
+  false. Build lists with filters, or in a filter plugin
+  (`filter_plugins/admin_accounts.py` does), never with `{% set p = [] %}`.
+- **Tags on `include_tasks` don't reach the included tasks.** A tag on the
+  include only selects the include itself; with `--tags x` the tasks inside
+  are then skipped. Add `apply: {tags: x}` as well, as `inference.yml` does for
+  `sudo_by_key`.
 - **A stray file in `/etc/pam.d` is a PAM service.** Backups of PAM files go
   under `/var/lib/corliss-ops/host-config/backups`, never beside the original.
 - **An sshd drop-in only wins if it sorts first.** sshd keeps the *first*

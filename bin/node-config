@@ -21,6 +21,10 @@
 #                                                   #   Proxmox host, then configure the
 #                                                   #   VM (guest agent, model share); VMID optional
 #                                                   #   once recorded. Never restarts it
+#   node-config nonint apply-admins [node...]       # the Proxmox host's admins on the
+#                                                   #   nodes, all or some: accounts,
+#                                                   #   keys, sudo by key; removed
+#                                                   #   admins lose sudo and login
 #   node-config nonint remove q02b                  # drop the node's config; its facts
 #                                                   #   history stays
 #
@@ -60,6 +64,8 @@ TITLE="Inference Node Configuration (node-config)"
 VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo unknown)"
 BACKTITLE="Shared Computer Network — $(hostname) — corliss-ops $VERSION"
 FACTS_DIR=/var/lib/corliss-ops/nodes
+# Written by host-config on the Proxmox host (publish-admins), never here.
+ADMINS_LIST=/var/lib/corliss-ops/admins.list
 CONTROL_KEY=/root/.ssh/id_ed25519.pub
 VENDORS="nvidia intel"
 
@@ -75,6 +81,7 @@ usage: node-config
        node-config nonint health [node...]
        node-config nonint set-power-limit <name> <watts>
        node-config nonint configure-vm <name> [vmid]
+       node-config nonint apply-admins [node...]
        node-config nonint remove <name>
 EOF
   exit 64
@@ -289,6 +296,21 @@ nonint_configure_vm() {
   ansible-playbook node-vm.yml --limit "$1"
 }
 
+# The admins come from the Proxmox host: host-config publishes them into
+# $ADMINS_LIST, and tasks/admin_accounts.yml checks that file before it reads
+# it. sudo_by_key runs too, so a node that never had it set up gets it first.
+nonint_apply_admins() {
+  [ -r "$ADMINS_LIST" ] \
+    || die "no admins have been published here yet. On the Proxmox host, as root: host-config nonint publish-admins"
+  echo "node-config: $(head -n 1 "$ADMINS_LIST" | sed 's/^# //')"
+  if [ $# -gt 0 ]; then
+    local IFS=,
+    ansible-playbook inference.yml --tags sudo_by_key,admin_accounts --limit "$*"
+  else
+    ansible-playbook inference.yml --tags sudo_by_key,admin_accounts
+  fi
+}
+
 nonint_remove() {
   [ $# -eq 1 ] || die "usage: node-config nonint remove <name>"
   valid_name "$1" || die "$1: a node name is lowercase letters, digits and hyphens"
@@ -427,6 +449,36 @@ on the node changes, and its facts history stays in $FACTS_DIR/$name."
   pause
 }
 
+# Leaves whiptail for the run: the Summary lines are the report.
+do_admins_menu() {
+  local text failed=""
+  if [ ! -r "$ADMINS_LIST" ]; then
+    msgbox "Admin Access" "No admins have been published here yet. On the Proxmox host, as root:
+
+  host-config nonint publish-admins"
+    return 0
+  fi
+  text="Give every node the Proxmox host's admins, as host-config last
+published them:
+  $(head -n 1 "$ADMINS_LIST" | sed 's/^# //')
+
+Each gets an account (no password), their keys for login, and sudo by
+key. An admin removed on the host loses sudo and login on the nodes;
+their account is kept. Accounts not made here are reported, not changed."
+  whiptail --backtitle "$BACKTITLE" --title "Admin Access" \
+    --yes-button Apply --no-button Back \
+    --yesno "$text" "$(box_height "$text" 7)" "$WT_WIDTH" || return 0
+  clear
+  nonint_apply_admins </dev/null || failed=1
+  echo
+  if [ -n "$failed" ]; then
+    echo "node-config: a node FAILED or could not be reached; see the output above."
+  else
+    echo "node-config: admins applied; each node's Summary is above."
+  fi
+  pause
+}
+
 # Leaves whiptail for the run: the Summary lines say what the VM needs.
 do_vm_menu() {
   local args=() i name vmid text
@@ -494,15 +546,16 @@ interactive() {
   while true; do
     choice="$(whiptail --backtitle "$BACKTITLE" --title "$TITLE" \
       --ok-button Select --cancel-button Finish \
-      --menu "" 18 "$WT_WIDTH" 8 \
+      --menu "" 19 "$WT_WIDTH" 9 \
       "1 Prepare a Node" " The block to paste on a new node" \
       "2 Register a Node" " Name, address, GPUs; check SSH, record facts" \
       "3 Nodes" " Each node's config and last facts" \
       "4 Health Check" " Check every node against its config" \
       "5 Collect Facts" " Record every node's facts again" \
       "6 Configure a VM" " A VM node's settings: guest agent, model share" \
-      "7 Power Limit" " Watts per card on an Intel Max node" \
-      "8 Remove a Node" " Drop a node's config" \
+      "7 Admin Access" " The host's admins on every node" \
+      "8 Power Limit" " Watts per card on an Intel Max node" \
+      "9 Remove a Node" " Drop a node's config" \
       3>&1 1>&2 2>&3)" || exit 0
     case "$choice" in
       1\ *) do_prepare_menu ;;
@@ -511,8 +564,9 @@ interactive() {
       4\ *) do_health_menu ;;
       5\ *) do_facts_menu ;;
       6\ *) do_vm_menu ;;
-      7\ *) do_power_limit_menu ;;
-      8\ *) do_remove_menu ;;
+      7\ *) do_admins_menu ;;
+      8\ *) do_power_limit_menu ;;
+      9\ *) do_remove_menu ;;
     esac
   done
 }
@@ -530,6 +584,7 @@ case "${1:-}" in
       health) shift; nonint_health "$@" ;;
       set-power-limit) shift; nonint_set_power_limit "$@" ;;
       configure-vm) shift; nonint_configure_vm "$@" ;;
+      apply-admins) shift; nonint_apply_admins "$@" ;;
       remove) shift; nonint_remove "$@" ;;
       *) usage ;;
     esac

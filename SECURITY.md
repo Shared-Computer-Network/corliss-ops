@@ -56,12 +56,32 @@ on the box, `0600`, no manual entry required.
   ([#56](https://github.com/Shared-Computer-Network/corliss-ops/issues/56));
   on the Proxmox hosts, `host-config init` does
   (`/etc/ssh/sshd_config.d/00-no-password.conf`).
-- **Admins**: a person's account exists only on the Proxmox host, with no
-  password. They log in with their SSH key, and sudo is approved by the same
-  key through their forwarded agent (`libpam-ssh-agent-auth`); each key
-  approves sudo only for its own account once the shared key file is retired.
-  Keys are added by pasting, after the fingerprint is read back on a call
-  (`host-config`, [ADR-0015](docs/decisions/0015-host-config.md)).
+- **Admins**: a person's account exists on the Proxmox host and on the
+  inference nodes, never in a container, with no password. They log in with
+  their SSH key, and sudo is approved by the same key through their forwarded
+  agent (`libpam-ssh-agent-auth`); each key approves sudo only for its own
+  account once the shared key file is retired. Keys are added on the host by
+  pasting, after the fingerprint is read back on a call (`host-config`,
+  [ADR-0015](docs/decisions/0015-host-config.md)). The nodes get them only by
+  publishing down: the host pushes one checked file into CT 100 and never
+  runs anything there or reads from it, and `node-config` applies it. A
+  removed admin loses sudo and login on each node at its next apply.
+- **Nothing inside the cluster logs in to the host**: `host-config init`
+  refuses SSH from `10.1.1.0/24` (`DenyUsers *@10.1.1.0/24`), so CT 100 and
+  the service CTs can't even try.
+
+## Accepted risks
+
+- **Agent forwarding to inference nodes.** Sudo by key on a node needs the
+  admin's agent forwarded there, and the same key logs in to the Proxmox
+  hosts. Root on a compromised node could time a signing request to the
+  admin's own sudo and get a Touch-ID-approved login to a host. Covered by
+  practice: forward to a node only when you need sudo there, and tap only
+  prompts you just caused ([`docs/operators.md`](docs/operators.md#agent-forwarding)).
+  Restricting host logins to admin networks was considered and not done: it
+  adds a list to keep right and a lockout risk.
+- **Revocation on a node is at its next apply**, and can't evict an
+  ex-admin who planted access while they had root: rebuild the node.
 
 ## What the cluster trusts outside itself
 

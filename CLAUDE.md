@@ -72,15 +72,20 @@ out and update the docs.
   host's monitoring agent). There is no `host/` directory: a script host-config
   runs lives in `ansible/files/`. CT 100 still has no SSH path to the host. See
   ADR-0008 and ADR-0015.
-- **Admin access is on the host, by SSH key, with no list.** A person's account
-  exists only on the Proxmox host (CT 100 is `sudo pct enter 100` away), with
-  no password. Login is their SSH key; sudo is approved by the same key through
+- **Admin access is by SSH key, on the hosts and the inference nodes, never
+  in containers** (ADR-0015, amended 2026-12-08). A person's account has no
+  password. Login is their SSH key; sudo is approved by the same key through
   their forwarded agent (`libpam-ssh-agent-auth`), reading
-  `/etc/security/sudo_keys.d/%u`. host-config stores no admin list: the sudo
-  group, `authorized_keys` and the sudo key files are the record, and the
-  journal (`-t host-config`) the audit trail. Keys are pasted and confirmed by
-  fingerprint on a call; fetching them from the admin's PDS is a follow-up.
-  Never edit PAM or sudoers without a validation step and a backup.
+  `/etc/security/sudo_keys.d/%u`. host-config stores no admin list: on the
+  host, the sudo group, `authorized_keys` and the sudo key files are the
+  record, and the journal (`-t host-config`) the audit trail. Keys are pasted
+  and confirmed by fingerprint on a call; fetching them from the admin's PDS
+  is a follow-up. **Trust flows down only:** `host-config` publishes the
+  admins' sudo keys into CT 100 (`/var/lib/corliss-ops/admins.list`, `pct
+  push`, a count+sha256 trailer; it never runs anything in CT 100 or reads
+  from it), and `node-config nonint apply-admins` applies them to the nodes.
+  The host refuses SSH from `10.1.1.0/24`. Never edit PAM or sudoers without
+  a validation step and a backup. Operator steps: `docs/operators.md`.
 - **CT 100 builds the rest over the API.** Service containers are *created* via
   the Proxmox API (`community.proxmox.proxmox`) and *configured* over SSH. No
   host-side per-CT scripting.
@@ -113,7 +118,19 @@ out and update the docs.
   `control_node` role and every inference node play; a new node play includes
   it too. On the Proxmox hosts, `host-config init` does the same with
   `00-no-password.conf`.
-- **Admins live in one place: the public roster record.** It sits in the
+- **Inference nodes get the host's admins.** Every node play includes, after
+  `sshd_keys_only.yml`, `tasks/sudo_by_key.yml` (the same PAM module, sudoers
+  drop-in and `sudo_keys.d/%u` line host-config sets up on the hosts, with
+  the same rules: visudo; the `pam_agent_auth` filter refuses foreign
+  `pam_ssh_agent_auth` lines and any other change; backup first, rescue puts
+  it back) and then `tasks/admin_accounts.yml` (accounts and keys from
+  `admins.list`; `authorized_keys` written as the user; the managed
+  `sudo_keys.d/<user>` file is the node's record, so a removed admin loses
+  sudo and login there, and the account is kept). Logic lives in
+  `filter_plugins/admin_accounts.py`. Never touches the `ansible` user or its
+  NOPASSWD sudo, and only reports accounts it didn't make.
+- **Cluster admins live in one place: the public roster record.** (These are
+  app-level admins by DID, unrelated to the machine admins above.) It sits in the
   `scn_service_did` account's repo and only Corliss writes it. zai-ops stores
   no admin list: `admins.yml` runs Corliss's commands, and the PDS's
   `PDS_ADMIN_DIDS` is read from the roster by `tasks/roster.yml` each time the

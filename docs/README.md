@@ -9,6 +9,7 @@ one script, and the stack rebuilds itself from this repo.
 
 ## Contents
 
+- [Operator's guide](operators.md): the three commands, and adding or removing an admin
 - [Diagrams](diagrams.md) — topology, provision flow, and the member login path
 - [Using the system monitor](monitoring.md): the admin's guide to Beszel (dashboard, alerts, adding a machine)
 - [Bootstrap process](#bootstrap-process)
@@ -394,6 +395,8 @@ node-config nonint health q02b        # record facts again, then check them agai
 node-config nonint show-nodes         # each node's config, its last facts and health
 ansible-playbook inference.yml --limit q02b              # NVIDIA: nvidia_cuda + llama_server
 ansible-playbook inference.yml --limit q02b --tags nvidia_cuda   # NVIDIA: the driver alone
+ansible-playbook inference.yml --limit q02b --tags sudo_by_key   # any node: sudo by SSH key alone
+node-config nonint apply-admins q02b                     # the Proxmox host's admins on the node
 node-config nonint set-power-limit q02a 150              # Intel Max: watts per card, before its run
 ansible-playbook inference.yml --limit q02a              # Intel Max: intel_xpu (reboots up to twice)
 node-config nonint configure-vm q02a 201                 # a VM node: record its VMID, configure the VM
@@ -407,6 +410,26 @@ then runs [`node-facts.yml`](../ansible/node-facts.yml) on that node: an
 unreachable node shows up in its PLAY RECAP. Registering again updates the
 entry in place, and a different vendor moves it. **Remove** drops the entry and
 leaves the node and its facts history alone.
+
+**SSH and sudo on a node.** Before any vendor role, every `inference.yml` play
+turns off password SSH ([`tasks/sshd_keys_only.yml`](../ansible/tasks/sshd_keys_only.yml), #56)
+and sets up sudo by SSH key ([`tasks/sudo_by_key.yml`](../ansible/tasks/sudo_by_key.yml)),
+the same mechanism host-config sets up on the Proxmox hosts
+([Admin access](#admin-access)): `libpam-ssh-agent-auth`, the sudoers drop-in
+that keeps `SSH_AUTH_SOCK` (checked with `visudo`), `/etc/security/sudo_keys.d/`,
+and `auth sufficient pam_ssh_agent_auth.so file=/etc/security/sudo_keys.d/%u`
+directly above `@include common-auth` in `/etc/pam.d/sudo`, and in `sudo-i`
+where it has its own auth stack (Debian 13). The PAM edit goes through the
+`pam_agent_auth` filter, which refuses a `pam_ssh_agent_auth` line it did not
+write and fails unless nothing else in the file changes. A hand setup with a
+shared `/etc/security/sudo_keys` is adopted: its line stays, below the
+per-user one. Each run backs up what it changes under
+`/var/lib/corliss-ops/sudo-by-key/backups/` on the node, puts it back if a
+later step fails, and ends by checking that the `ansible` user's NOPASSWD sudo
+still works. The task holds no identities. The admins' accounts and keys
+come next, from `tasks/admin_accounts.yml`
+([On the inference nodes](#on-the-inference-nodes)); until a node has them,
+the per-user line finds no key file and sudo falls through as before.
 
 A facts record holds the node's config, `ops_version`, OS, kernel, held
 packages, every display device `lspci` lists, the GPUs among them from the
@@ -555,6 +578,7 @@ and CT 100's are independent, so `git pull` on the host first. See
 | `host-config nonint remove <user> [--yes] [--force]` | Their keys, sudo key file and account; the home is kept. Refuses your own account, and the last admin with a sudo key unless `--force` |
 | `host-config nonint list` | Each sudo account with its login and sudo key fingerprints |
 | `host-config nonint test [user]` | `ssh-add -l` through the admin's forwarded agent, then `sudo -k; sudo true` as them, live |
+| `host-config nonint publish-admins [ctid]` | Push each admin's sudo keys into CT 100 (`/var/lib/corliss-ops/admins.list`) for the inference nodes. `add`, `remove` and `init` do it themselves; this is for after CT 100 was down. See [On the inference nodes](#on-the-inference-nodes) |
 | `host-config nonint prove-peruser [user]` | Show that per-user sudo key files work on this host (below) |
 | `host-config nonint drop-shared [user]` | Retire the shared sudo key file |
 | `host-config nonint install-monitor-agent [ctid]` | Install or update the Beszel agent on the host (`ansible/files/install-monitor-agent.sh`). It reads the hub's address, the agent token and the pins from CT 100 (CTID 100 unless given) as data, and never runs anything CT 100 produces. See [`monitor_agent`](roles/monitor_agent.md#the-proxmox-host) |
@@ -562,9 +586,10 @@ and CT 100's are independent, so `git pull` on the host first. See
 
 #### Admin access
 
-An admin is a person with an account on the Proxmox host, in the sudo group,
-with **no password**. From there `sudo pct enter 100` reaches CT 100, so no
-other machine needs a personal account. They log in with their SSH key, and
+An admin is a person with an account on the Proxmox host and on the
+inference nodes, in the sudo group, with **no password**. Never in a
+container: from the host, `sudo pct enter 100` reaches CT 100. The step-by-step
+for adding and removing someone is in the [operator's guide](operators.md). They log in with their SSH key, and
 sudo is approved by the same key through their forwarded agent
 (`libpam-ssh-agent-auth`); with [Secretive](https://github.com/maxgoedjen/secretive)
 every use is a Touch ID tap. Password SSH is off.
@@ -583,6 +608,7 @@ What `init` sets up, adopting each piece if it is already there:
 | `/etc/sudoers.d/ssh-agent-auth` | `Defaults env_keep += "SSH_AUTH_SOCK"`, 0440, checked with `visudo -cf` and then `visudo -c`, put back if either fails |
 | `/etc/pam.d/sudo` (and `sudo-i` when it has its own auth stack) | `auth sufficient pam_ssh_agent_auth.so file=/etc/security/sudo_keys.d/%u` directly above `@include common-auth`, then the shared-file line until `drop-shared` |
 | `/etc/security/sudo_keys.d/` | root, 0755; each key in the shared file is copied to the file of the one sudo account whose `authorized_keys` holds it |
+| `/etc/ssh/sshd_config.d/00-no-internal.conf` | `DenyUsers *@10.1.1.0/24`: nothing on the internal network (CT 100, the service CTs) logs in to the host. Adopted when `sshd -T` shows it, else written, `sshd -t`, `try-restart` |
 | `/etc/ssh/sshd_config.d/00-no-password.conf` | `PasswordAuthentication no`, `KbdInteractiveAuthentication no`; adopted when `sshd -T` already says so, else written, `sshd -t`, `systemctl try-restart ssh` |
 | PATH | `/etc/profile.d/corliss-ops.sh` puts the clone's `bin/` on root's PATH; `/usr/local/sbin/host-config` links to it so `sudo host-config` works |
 
@@ -613,6 +639,51 @@ another name the module found no file, did not ask the agent to sign (so no
 Touch ID prompt), and refused. Debian 13's `/etc/pam.d/sudo-i` has its own
 auth stack, so `sudo -i` needs the same lines; `init` adds them. Ronchamp has
 retired its shared file.
+
+#### On the inference nodes
+
+The host's admins get the same access on the inference nodes, by being
+published down: the host never reads anything from CT 100, and CT 100 never
+reaches the host.
+
+1. **The host publishes.** `host-config` writes
+   `/var/lib/corliss-ops/admins.list` into CT 100 with `pct push`, after every
+   `add`, `remove` and `init` (or `publish-admins`). The file is one
+   `<user> <key>` line per sudo key, taken from `sudo_keys.d/<user>`, never
+   from `authorized_keys`, and ends with `# end <count> <sha256>`. It is not a
+   stored list: it is regenerated from the host's record each time, and
+   zai-backup keeps a copy with CT 100's state.
+2. **node-config applies it.** `node-config nonint apply-admins [node...]`
+   runs `inference.yml --tags sudo_by_key,admin_accounts`
+   ([`tasks/admin_accounts.yml`](../ansible/tasks/admin_accounts.yml)), and
+   every full `inference.yml` run does the same. It refuses a file whose
+   trailer doesn't match, an empty list, and any name or key line host-config
+   wouldn't write. Then, for each admin:
+   - an account with no password, adopted only if it has no usable password
+     (PAM would fall through to password sudo);
+   - the sudo group;
+   - their keys appended to `authorized_keys` **as the user**;
+   - `/etc/security/sudo_keys.d/<user>` with exactly their keys, root-owned
+     and marked `# Managed by corliss-ops`, read back with `ssh-keygen -lf`.
+3. **Removal and rotation.** The managed key file is the node's record of
+   what it was given. A key no longer listed comes out of `authorized_keys`.
+   An admin no longer listed loses every key corliss-ops installed, their
+   sudo key file and the sudo group, and **keeps the account** (delete it by
+   hand).
+4. **Reported, never changed:** accounts and key files corliss-ops didn't
+   make (flagged when a password gives them password sudo), and a shared
+   `/etc/security/sudo_keys` from a hand setup.
+
+**Proven on q02a (Ubuntu 24.04), 2026-12-08:** with no shared file, sudo by
+key through `sudo_keys.d/jsayles` worked, so Ubuntu's
+`libpam-ssh-agent-auth` 0.10.3 expands `%u` too.
+
+Limits, from ADR-0015:
+- a node that is off keeps a removed admin's keys until an apply reaches it;
+- revocation can't evict an ex-admin who planted access; rebuild instead;
+- forwarding your agent to a node lets its root ask for signatures, so use
+  `ssh -A` there only when you need sudo
+  ([Agent forwarding](operators.md#agent-forwarding)).
 
 Fetching keys from each admin's PDS, pinning them, and revoking them by a sync
 timer is a follow-up (see the Admin Access spec).
