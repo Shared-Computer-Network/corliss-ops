@@ -22,7 +22,8 @@
 # a key is no longer listed it comes out of authorized_keys, and when an admin
 # is no longer listed, all their keys do, the file goes and they leave the sudo
 # group. Their account is kept. Accounts and key files not made here (jacob,
-# a hand setup) are reported, never changed. The shared /etc/security/sudo_keys
+# a hand setup) are reported, never changed, as are login keys an admin has
+# that were never published (a key from before the node was managed). The shared /etc/security/sudo_keys
 # is never touched. Nor is the ansible user.
 
 - name: Admin accounts
@@ -294,6 +295,20 @@
       changed_when: false
       when: not ansible_check_mode
 
+    # Keys in authorized_keys that were never published (a key from before the
+    # node was managed, or one the admin added) were never in a managed file,
+    # so revocation can't know them. Say so, by fingerprint, rather than guess.
+    - name: Admin accounts | Read each admin's login keys
+      ansible.builtin.command: ssh-keygen -lf {{ ansible_facts.getent_passwd[item.key][4] }}/.ssh/authorized_keys
+      loop: "{{ aa_admins | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: item.key in ansible_facts.getent_passwd
+      register: aa_login_keys
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
     - name: Admin accounts | Look for the shared key file
       ansible.builtin.stat:
         path: /etc/security/sudo_keys
@@ -311,4 +326,5 @@
           - "Revoked: {{ (aa_changes.revoke | list | join(', ')) or 'none' }} (accounts kept)"
           - "Keys rotated out: {{ (aa_changes.dropped | list | join(', ')) or 'none' }}"
           - "Not made here, left alone: {{ aa_unmanaged | join('; ') or 'nothing' }}"
+          - "Login keys not from host-config, left alone: {{ aa_login_keys.results | admin_extra_keys(aa_expected) | join('; ') or 'none' }}"
           - "{{ 'Shared key file /etc/security/sudo_keys is live (a hand setup), below the per-user line.' if aa_shared.stat.exists else 'No shared key file.' }}"

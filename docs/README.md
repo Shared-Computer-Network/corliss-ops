@@ -672,8 +672,12 @@ reaches the host.
    sudo key file and the sudo group, and **keeps the account** (delete it by
    hand).
 4. **Reported, never changed:** accounts and key files corliss-ops didn't
-   make (flagged when a password gives them password sudo), and a shared
-   `/etc/security/sudo_keys` from a hand setup.
+   make (flagged when a password gives them password sudo), a shared
+   `/etc/security/sudo_keys` from a hand setup, and any login key in an
+   admin's `authorized_keys` that host-config didn't publish for them, by
+   fingerprint. Such a key (one from before the node was managed, or one they
+   added) was never in a managed file, so rotation and removal never take it
+   out: remove it by hand if it shouldn't be there.
 
 **Proven on q02a (Ubuntu 24.04), 2026-12-08:** with no shared file, sudo by
 key through `sudo_keys.d/jsayles` worked, so Ubuntu's

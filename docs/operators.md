@@ -220,6 +220,7 @@ Secretive's keys can't be copied off the Mac.
 
 | Message | Meaning, and what to do |
 | ------- | ----------------------- |
+| `Login keys not from host-config, left alone: hadsie SHA256:… (ED25519)` | A key in that admin's `authorized_keys` on the node that the host didn't publish: often their old key, from before the node was managed. corliss-ops never installed it, so it never removes it. If it shouldn't be there, take it out on the node, as that user. |
 | `jacob (sudo group, HAS A PASSWORD: password sudo)` | An account corliss-ops didn't make, which a password unlocks for sudo. Once the person's own managed account works, remove it by hand. |
 | `no admins have been published here yet` | Run `sudo host-config nonint publish-admins` on the host. |
 | `admins.list does not match its trailer` | The file in CT 100 was cut short or changed. Publish again from the host. Nothing on the nodes was changed. |
