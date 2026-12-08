@@ -394,6 +394,7 @@ node-config nonint health q02b        # record facts again, then check them agai
 node-config nonint show-nodes         # each node's config, its last facts and health
 ansible-playbook inference.yml --limit q02b              # NVIDIA: nvidia_cuda + llama_server
 ansible-playbook inference.yml --limit q02b --tags nvidia_cuda   # NVIDIA: the driver alone
+ansible-playbook inference.yml --limit q02b --tags sudo_by_key   # any node: sudo by SSH key alone
 node-config nonint set-power-limit q02a 150              # Intel Max: watts per card, before its run
 ansible-playbook inference.yml --limit q02a              # Intel Max: intel_xpu (reboots up to twice)
 node-config nonint configure-vm q02a 201                 # a VM node: record its VMID, configure the VM
@@ -407,6 +408,25 @@ then runs [`node-facts.yml`](../ansible/node-facts.yml) on that node: an
 unreachable node shows up in its PLAY RECAP. Registering again updates the
 entry in place, and a different vendor moves it. **Remove** drops the entry and
 leaves the node and its facts history alone.
+
+**SSH and sudo on a node.** Before any vendor role, every `inference.yml` play
+turns off password SSH ([`tasks/sshd_keys_only.yml`](../ansible/tasks/sshd_keys_only.yml), #56)
+and sets up sudo by SSH key ([`tasks/sudo_by_key.yml`](../ansible/tasks/sudo_by_key.yml)),
+the same mechanism host-config sets up on the Proxmox hosts
+([Admin access](#admin-access)): `libpam-ssh-agent-auth`, the sudoers drop-in
+that keeps `SSH_AUTH_SOCK` (checked with `visudo`), `/etc/security/sudo_keys.d/`,
+and `auth sufficient pam_ssh_agent_auth.so file=/etc/security/sudo_keys.d/%u`
+directly above `@include common-auth` in `/etc/pam.d/sudo`, and in `sudo-i`
+where it has its own auth stack (Debian 13). The PAM edit goes through the
+`pam_agent_auth` filter, which refuses a `pam_ssh_agent_auth` line it did not
+write and fails unless nothing else in the file changes. A hand setup with a
+shared `/etc/security/sudo_keys` is adopted: its line stays, below the
+per-user one. Each run backs up what it changes under
+`/var/lib/corliss-ops/sudo-by-key/backups/` on the node, puts it back if a
+later step fails, and ends by checking that the `ansible` user's NOPASSWD sudo
+still works. The task holds no identities: the admins' accounts and keys on
+nodes are still to come, from host-config's admins. Until then the per-user
+line finds no key file and sudo falls through as before.
 
 A facts record holds the node's config, `ops_version`, OS, kernel, held
 packages, every display device `lspci` lists, the GPUs among them from the

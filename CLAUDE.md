@@ -113,6 +113,15 @@ out and update the docs.
   `control_node` role and every inference node play; a new node play includes
   it too. On the Proxmox hosts, `host-config init` does the same with
   `00-no-password.conf`.
+- **Inference nodes are set up for sudo by key.** Every node play includes
+  `tasks/sudo_by_key.yml` after `sshd_keys_only.yml`: the same PAM module,
+  sudoers drop-in and `sudo_keys.d/%u` line host-config sets up on the hosts,
+  with the same rules (visudo; the `pam_agent_auth` filter refuses foreign
+  `pam_ssh_agent_auth` lines and any other change; backup first, rescue puts
+  it back). It holds no identities. Admin accounts and keys on nodes are to
+  come from host-config's admins, pushed down into CT 100 (trust flows from
+  the host down, never up); until then accounts on nodes are hand-made.
+  Never touches the `ansible` user or its NOPASSWD sudo.
 - **Admins live in one place: the public roster record.** It sits in the
   `scn_service_did` account's repo and only Corliss writes it. zai-ops stores
   no admin list: `admins.yml` runs Corliss's commands, and the PDS's

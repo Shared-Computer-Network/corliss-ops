@@ -1,0 +1,285 @@
+---
+# Make a node ready for sudo by SSH key: an admin's sudo is approved by their
+# key through their forwarded agent (libpam-ssh-agent-auth), as on the Proxmox
+# hosts (ADR-0015). This is the part that is the same on every node and holds
+# no identities: the PAM module, the sudoers drop-in that keeps the agent's
+# socket, sudo_keys.d, and the PAM line that reads it. Who the admins are, and
+# their keys, come later from host-config (not built yet), so until then the
+# per-user line finds no file and sudo falls through as it did before.
+#
+#   - ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/sudo_by_key.yml"
+#
+# Included by every inference node play, after sshd_keys_only.yml. Run it alone
+# with --tags sudo_by_key.
+#
+# Adopts a hand setup (Q01's, 2026-12-07): a shared /etc/security/sudo_keys
+# and its PAM line stay live, with the per-user line put above them, which is
+# the order host-config init writes. Never creates or edits the shared file.
+#
+# Never edits PAM or sudoers unchecked. sudoers: visudo -cf on the new file,
+# then visudo -c. PAM, which has no validator: the pam_agent_auth filter
+# (filter_plugins/pam_agent_auth.py) refuses a pam_ssh_agent_auth line it did
+# not write and asserts that nothing else changes. What a run changes is
+# copied first to /var/lib/corliss-ops/sudo-by-key/backups/<UTC time>/, and
+# the rescue puts it back if any later step fails. The ansible user is the way
+# back by hand too: its sudo is NOPASSWD, which never runs PAM's auth stack.
+
+- name: Sudo by key
+  vars:
+    sbk_peruser_line: "auth sufficient pam_ssh_agent_auth.so file=/etc/security/sudo_keys.d/%u"
+    sbk_shared_line: "auth sufficient pam_ssh_agent_auth.so file=/etc/security/sudo_keys"
+    sbk_shared: /etc/security/sudo_keys
+    sbk_keys_dir: /etc/security/sudo_keys.d
+    sbk_dropin: /etc/sudoers.d/ssh-agent-auth
+    sbk_dropin_content: |
+      # Managed by corliss-ops (tasks/sudo_by_key.yml): sudo keeps the forwarded agent.
+      Defaults env_keep += "SSH_AUTH_SOCK"
+    sbk_backup_root: /var/lib/corliss-ops/sudo-by-key/backups
+  block:
+    - name: Sudo by key | Start a run
+      ansible.builtin.set_fact:
+        sbk_backup: "{{ sbk_backup_root }}/{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}"
+        sbk_pam: []
+        sbk_saved: []
+        sbk_created: []
+
+    # --- The PAM module ---------------------------------------------------------
+    - name: Sudo by key | Refresh the package lists
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    # Ubuntu ships it in universe; a node without universe has no candidate,
+    # and apt's own error for that doesn't say where to look.
+    - name: Sudo by key | Look for libpam-ssh-agent-auth
+      ansible.builtin.command: apt-cache policy libpam-ssh-agent-auth
+      register: sbk_policy
+      changed_when: false
+      check_mode: false
+
+    - name: Sudo by key | Stop if no repository offers it
+      ansible.builtin.assert:
+        that: sbk_policy.stdout is search('Candidate:\s+(?!\(none\))\S')
+        fail_msg: >-
+          No apt repository on {{ inventory_hostname }} offers libpam-ssh-agent-auth.
+          On Ubuntu it is in universe: check /etc/apt/sources.list.d/ubuntu.sources.
+          Nothing was changed.
+        quiet: true
+
+    - name: Sudo by key | Install sudo and the PAM module
+      ansible.builtin.apt:
+        name: [sudo, libpam-ssh-agent-auth]
+        state: present
+
+    - name: Sudo by key | List the module package's files
+      ansible.builtin.command: dpkg -L libpam-ssh-agent-auth
+      register: sbk_pkg_files
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # In check mode on a fresh node the package isn't there yet; that is fine.
+    - name: Sudo by key | Check pam_ssh_agent_auth.so is installed
+      ansible.builtin.assert:
+        that: >-
+          ansible_check_mode
+          or (sbk_pkg_files.stdout_lines | select('match', '.*/pam_ssh_agent_auth\.so$') | list | length > 0)
+        fail_msg: "libpam-ssh-agent-auth is installed but pam_ssh_agent_auth.so is not there. Nothing else was changed."
+        quiet: true
+
+    # --- Read and render, before anything is written -------------------------------
+    - name: Sudo by key | Look at the files it manages
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: ["{{ sbk_shared }}", "{{ sbk_dropin }}", /etc/pam.d/sudo-i]
+      register: sbk_stat
+
+    - name: Sudo by key | Name what was found
+      ansible.builtin.set_fact:
+        sbk_shared_live: "{{ sbk_stat.results[0].stat.exists }}"
+        sbk_dropin_stat: "{{ sbk_stat.results[1].stat }}"
+        sbk_sudo_i_exists: "{{ sbk_stat.results[2].stat.exists }}"
+
+    - name: Sudo by key | Read the sudoers drop-in
+      ansible.builtin.slurp:
+        src: "{{ sbk_dropin }}"
+      register: sbk_dropin_read
+      when: sbk_dropin_stat.exists
+
+    - name: Sudo by key | Read sudo's PAM files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: "{{ ['/etc/pam.d/sudo'] + (['/etc/pam.d/sudo-i'] if sbk_sudo_i_exists else []) }}"
+      register: sbk_pam_read
+
+    # sudo-i is its own auth stack only where it includes common-auth itself
+    # (Debian 13); where it includes sudo's, editing sudo covers it. The filter
+    # fails here, before any write, on a line it did not write or a file with
+    # no common-auth.
+    - name: Sudo by key | Render the agent lines above common-auth
+      vars:
+        sbk_old: "{{ item.content | b64decode }}"
+        sbk_new: >-
+          {{ sbk_old | pam_agent_auth([sbk_peruser_line]
+                                      + ([sbk_shared_line] if sbk_shared_live else [])) }}
+      ansible.builtin.set_fact:
+        sbk_pam: "{{ sbk_pam + [{'path': item.item, 'new': sbk_new, 'changed': sbk_new != sbk_old}] }}"
+      loop: "{{ sbk_pam_read.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: >-
+        item.item == '/etc/pam.d/sudo'
+        or (item.content | b64decode) is search('^\\s*@include\\s+common-auth\\s*$', multiline=True)
+
+    - name: Sudo by key | Work out what changes
+      vars:
+        sbk_dropin_ok: >-
+          {{ sbk_dropin_stat.exists
+             and (sbk_dropin_read.content | b64decode) == sbk_dropin_content
+             and sbk_dropin_stat.mode == '0440'
+             and sbk_dropin_stat.pw_name == 'root'
+             and sbk_dropin_stat.gr_name == 'root' }}
+      ansible.builtin.set_fact:
+        # Every file that will change, and those of them that don't exist yet.
+        sbk_changes: >-
+          {{ ([] if sbk_dropin_ok | bool else [sbk_dropin])
+             + (sbk_pam | selectattr('changed') | map(attribute='path') | list) }}
+        sbk_absent: "{{ [] if sbk_dropin_stat.exists else [sbk_dropin] }}"
+
+    # --- Back up, then write ---------------------------------------------------------
+    - name: Sudo by key | Back up what will change
+      when: sbk_changes | length > 0 and not ansible_check_mode
+      block:
+        - name: Sudo by key | Make this run's backup directory
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "{{ item.mode }}"
+          loop:
+            - {path: /var/lib/corliss-ops, mode: "0755"}
+            - {path: /var/lib/corliss-ops/sudo-by-key, mode: "0700"}
+            - {path: "{{ sbk_backup_root }}", mode: "0700"}
+            - {path: "{{ sbk_backup }}", mode: "0700"}
+            - {path: "{{ sbk_backup }}/files/etc/pam.d", mode: "0700"}
+            - {path: "{{ sbk_backup }}/files/etc/sudoers.d", mode: "0700"}
+          loop_control:
+            label: "{{ item.path }}"
+
+        - name: Sudo by key | Copy each file as it is now
+          ansible.builtin.copy:
+            src: "{{ item }}"
+            dest: "{{ sbk_backup }}/files{{ item }}"
+            remote_src: true
+            mode: preserve
+          loop: "{{ sbk_changes | difference(sbk_absent) }}"
+
+        # The same layout as host-config's backups: files/<path>, and `absent`
+        # for what a rollback deletes.
+        - name: Sudo by key | List the files that did not exist
+          ansible.builtin.copy:
+            dest: "{{ sbk_backup }}/absent"
+            content: "{% for p in sbk_changes | intersect(sbk_absent) %}{{ p }}\n{% endfor %}"
+            mode: "0600"
+
+        - name: Sudo by key | Remember what to put back
+          ansible.builtin.set_fact:
+            sbk_saved: "{{ sbk_changes | difference(sbk_absent) }}"
+            sbk_created: "{{ sbk_changes | intersect(sbk_absent) }}"
+
+    # sudo drops the environment, the agent's socket with it, unless told to
+    # keep it, and ignores a drop-in that isn't mode 0440 (docs/gotchas.md).
+    - name: Sudo by key | Let sudo keep the forwarded agent
+      ansible.builtin.copy:
+        dest: "{{ sbk_dropin }}"
+        content: "{{ sbk_dropin_content }}"
+        owner: root
+        group: root
+        mode: "0440"
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Sudo by key | Check the whole sudoers configuration
+      ansible.builtin.command: /usr/sbin/visudo -c
+      changed_when: false
+      check_mode: false
+
+    # Root-owned: a key file the user could write would let anything running
+    # as them give itself sudo. Filled per admin later, from host-config.
+    - name: Sudo by key | Make the per-user sudo key directory
+      ansible.builtin.file:
+        path: "{{ sbk_keys_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Sudo by key | Ask the agent first in sudo's PAM files
+      ansible.builtin.copy:
+        dest: "{{ item.path }}"
+        content: "{{ item.new }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ sbk_pam }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    # --- Check automation still has root ------------------------------------------
+    # As the ansible user, outside become, through both of sudo's stacks. -k so
+    # no cached credential stands in for the check.
+    - name: Sudo by key | Check the ansible user's sudo
+      ansible.builtin.command: "sudo -k -n {{ item }} true"
+      become: false
+      changed_when: false
+      check_mode: false
+      loop: ["", "-i"]
+      loop_control:
+        label: "sudo {{ item }}"
+
+    # --- Report: what step 3 (admin accounts) will find --------------------------------
+    - name: Sudo by key | Read the sudo group
+      ansible.builtin.command: getent group sudo
+      register: sbk_group
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Sudo by key | Summary
+      ansible.builtin.debug:
+        msg:
+          - "PAM files asking the agent: {{ sbk_pam | map(attribute='path') | join(', ') }}"
+          - "{{ 'Shared key file ' ~ sbk_shared ~ ' is live (a hand setup), below the per-user line.' if sbk_shared_live else 'No shared key file: per-user files only.' }}"
+          - "Sudo group: {{ (sbk_group.stdout.split(':')[3] | default('')) or '(empty)' }}"
+          - "{{ ('Backed up first: ' ~ sbk_backup) if sbk_saved or sbk_created else 'Nothing needed backing up.' }}"
+
+  rescue:
+    - name: Sudo by key | Put back the files this run changed
+      ansible.builtin.copy:
+        src: "{{ sbk_backup }}/files{{ item }}"
+        dest: "{{ item }}"
+        remote_src: true
+        mode: preserve
+      loop: "{{ sbk_saved | default([]) }}"
+
+    - name: Sudo by key | Remove the files this run created
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ sbk_created | default([]) }}"
+
+    - name: Sudo by key | Check sudoers after putting back
+      ansible.builtin.command: /usr/sbin/visudo -c
+      register: sbk_visudo_after
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Sudo by key | Stop
+      ansible.builtin.fail:
+        msg: >-
+          Sudo by key failed on {{ inventory_hostname }} at "{{ ansible_failed_task.name }}":
+          {{ ansible_failed_result.msg | default('see the task output above') }}.
+          {{ ('Put back from ' ~ sbk_backup ~ '.') if (sbk_saved | default([])) or (sbk_created | default([]))
+             else 'Nothing had been written.' }}
+          {{ '' if sbk_visudo_after.rc == 0 else 'visudo -c STILL FAILS: fix /etc/sudoers.d from a root session.' }}
