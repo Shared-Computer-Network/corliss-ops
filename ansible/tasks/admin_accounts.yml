@@ -102,9 +102,12 @@
         path: "{{ aa_keys_dir }}"
       register: aa_keys_dir_stat
 
+    # In check mode sudo_by_key only says it would make the directory, so a dry
+    # run on a node that never had it goes on without it, writing nothing
+    # there, to reach the Summary.
     - name: Admin accounts | Stop if it is not
       ansible.builtin.assert:
-        that: aa_keys_dir_stat.stat.isdir | default(false)
+        that: aa_keys_dir_stat.stat.isdir | default(false) or ansible_check_mode
         fail_msg: "{{ aa_keys_dir }} is missing: run --tags sudo_by_key first (node-config nonint apply-admins does both)."
         quiet: true
 
@@ -119,11 +122,12 @@
         file_type: file
         hidden: false
       register: aa_kf_find
+      when: aa_keys_dir_stat.stat.isdir | default(false)
 
     - name: Admin accounts | Read them
       ansible.builtin.slurp:
         src: "{{ item.path }}"
-      loop: "{{ aa_kf_find.files }}"
+      loop: "{{ aa_kf_find.files | default([]) }}"
       loop_control:
         label: "{{ item.path }}"
       register: aa_kf_read
@@ -240,6 +244,8 @@
       loop: "{{ aa_admins | dict2items }}"
       loop_control:
         label: "{{ item.key }}"
+      # copy fails on a missing directory even in check mode.
+      when: aa_keys_dir_stat.stat.isdir | default(false) or not ansible_check_mode
 
     - name: Admin accounts | Read back each sudo key file with ssh-keygen
       ansible.builtin.command: ssh-keygen -lf {{ aa_keys_dir }}/{{ item.key }}
