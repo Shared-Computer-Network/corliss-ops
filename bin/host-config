@@ -10,8 +10,7 @@
 #                                                  #   off; adopts what is already
 #                                                  #   there, safe to rerun
 #   host-config nonint add jsayles < key.pub       # an admin from a pasted public
-#                                                  #   key, after a fingerprint check
-#                                                  #   read back on a call
+#                                                  #   key; shows its fingerprint
 #   host-config nonint remove jsayles [--yes] [--force]
 #   host-config nonint remove-key jsayles 1D2c8F3a [--yes]  # one retired key, by
 #                                                  #   its fingerprint or its tail;
@@ -778,7 +777,7 @@ EOF
 
 # --- Publish: the admins, for the inference nodes ---------------------------------
 # One file in CT 100, from each admin's sudo key file: root-owned here, and
-# confirmed by fingerprint when added. authorized_keys is never the source:
+# written only by add. authorized_keys is never the source:
 # its owner can write it. One line per key, then a trailer with the count and
 # the body's sha256, so a torn or truncated file is refused on the CT 100 side
 # rather than read as "these admins were removed". Pushed with pct push: the
@@ -906,7 +905,7 @@ add_apply() {
   fingerprints "$KEYS_DIR/$user" | sed 's/^/    /'
   fingerprints "$ak" | grep -qF " $KEY_FP " || die "ssh-keygen does not find $KEY_FP in $ak"
   fingerprints "$KEYS_DIR/$user" | grep -qF " $KEY_FP " || die "ssh-keygen does not find $KEY_FP in $KEYS_DIR/$user"
-  audit "added key $KEY_FP ($KEY_DESC) for $user; fingerprint confirmed on a call"
+  audit "added key $KEY_FP ($KEY_DESC) for $user"
   echo
   echo "$user can log in with this key, and sudo asks their agent for it."
   echo
@@ -914,7 +913,7 @@ add_apply() {
 }
 
 nonint_add() {
-  local user problem text tail typed
+  local user problem text
   [ $# -eq 1 ] || usage
   user="$1"
   problem="$(account_problem "$user")"
@@ -925,20 +924,13 @@ nonint_add() {
   text="$(cat)"
   problem="$(key_check "$text")" || die "$problem"
   key_check "$text"
-  [ -r /dev/tty ] || die "add needs a person at a terminal: the fingerprint is checked on a call"
-  tail="${KEY_FP: -8}"
   cat <<EOF
 
   account      $user
   key          $KEY_DESC${KEY_COMMENT:+  $KEY_COMMENT}
   fingerprint  $KEY_FP
 
-On a call with $user, have them read the fingerprint of the key they mean to
-use (Secretive shows it; or: ssh-keygen -lf <key>.pub). Type its LAST 8
-characters as they read them out.
 EOF
-  read -r -p "Last 8 characters: " typed </dev/tty || true
-  [ "$typed" = "$tail" ] || die "that does not match $KEY_FP; nothing was changed"
   add_apply "$user"
 }
 
@@ -1084,7 +1076,7 @@ nonint_remove_key() {
   id "$user" >/dev/null 2>&1 || die "there is no account $user"
   need_init
   load_key_types
-  # The whole fingerprint, or its tail: the last 8 characters are what add asks for.
+  # The whole fingerprint, or its tail: at least the last 8 characters.
   [[ "$want" == SHA256:* ]] || [ "${#want}" -ge 8 ] \
     || die "name the key by its fingerprint (SHA256:...) or at least its last 8 characters"
   while read -r fp blob; do
@@ -1489,7 +1481,7 @@ If sudo breaks, that session is the way back." || return 0
 }
 
 do_add_menu() {
-  local user problem key text typed
+  local user problem key text
   user="$(ask "Add Admin" "The account name, one per person, e.g. jsayles" "")" || return 0
   problem="$(account_problem "$user")"
   if [ -n "$problem" ]; then msgbox "Add Admin" "$problem"; return 0; fi
@@ -1503,13 +1495,8 @@ do_add_menu() {
   key          $KEY_DESC${KEY_COMMENT:+  $KEY_COMMENT}
   fingerprint  $KEY_FP
 
-On a call with $user, have them read the fingerprint of the key they
-mean to use. Type its LAST 8 characters as they read them out."
-  typed="$(ask "Add Admin" "$text" "")" || return 0
-  if [ "$typed" != "${KEY_FP: -8}" ]; then
-    msgbox "Add Admin" "That does not match $KEY_FP. Nothing was changed."
-    return 0
-  fi
+Give $user login and sudo with this key?"
+  yesno "Add Admin" "Add" "$text" || return 0
   capture add_apply "$user"
   msgbox "Add Admin" "$CAPTURED"
 }

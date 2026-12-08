@@ -15,6 +15,10 @@
 # Adopts a hand setup (Q01's, 2026-12-07): a shared /etc/security/sudo_keys
 # and its PAM line stay live, with the per-user line put above them, which is
 # the order host-config init writes. Never creates or edits the shared file.
+# With -e drop_shared=true (node-config nonint drop-shared) it retires it:
+# the PAM line goes, then the file, backed up like any other change. Only if
+# every key in it is also in someone's sudo_keys.d file, so no one loses
+# sudo. A later run never brings it back.
 #
 # Never edits PAM or sudoers unchecked. sudoers: visudo -cf on the new file,
 # then visudo -c. PAM, which has no validator: the pam_agent_auth filter
@@ -35,6 +39,7 @@
       # Managed by corliss-ops (tasks/sudo_by_key.yml): sudo keeps the forwarded agent.
       Defaults env_keep += "SSH_AUTH_SOCK"
     sbk_backup_root: /var/lib/corliss-ops/sudo-by-key/backups
+    sbk_drop: "{{ drop_shared | default(false) | bool }}"
   block:
     - name: Sudo by key | Start a run
       ansible.builtin.set_fact:
@@ -100,6 +105,51 @@
         sbk_dropin_stat: "{{ sbk_stat.results[1].stat }}"
         sbk_sudo_i_exists: "{{ sbk_stat.results[2].stat.exists }}"
 
+    # --- Retiring the shared file, when asked ---------------------------------------
+    - name: Sudo by key | Check every shared key has a per-user file
+      when: sbk_drop and sbk_shared_live
+      block:
+        - name: Sudo by key | Read the shared key file
+          ansible.builtin.slurp:
+            src: "{{ sbk_shared }}"
+          register: sbk_shared_read
+
+        - name: Sudo by key | Look for the per-user key directory
+          ansible.builtin.stat:
+            path: "{{ sbk_keys_dir }}"
+          register: sbk_keys_dir_stat
+
+        - name: Sudo by key | Find the per-user key files
+          ansible.builtin.find:
+            paths: "{{ sbk_keys_dir }}"
+            file_type: file
+            hidden: false
+          register: sbk_pu_find
+          when: sbk_keys_dir_stat.stat.isdir | default(false)
+
+        - name: Sudo by key | Read them
+          ansible.builtin.slurp:
+            src: "{{ item.path }}"
+          loop: "{{ sbk_pu_find.files | default([]) }}"
+          loop_control:
+            label: "{{ item.path }}"
+          register: sbk_pu_read
+
+        - name: Sudo by key | Stop if retiring it would take someone's sudo
+          vars:
+            sbk_uncovered: >-
+              {{ sbk_shared_read.content | b64decode
+                 | shared_keys_uncovered(sbk_pu_read.results | map(attribute='content')
+                                         | map('b64decode') | list) }}
+          ansible.builtin.assert:
+            that: sbk_uncovered | length == 0
+            fail_msg: >-
+              These keys in {{ sbk_shared }} are in no one's {{ sbk_keys_dir }} file, so
+              retiring it would take their sudo: {{ sbk_uncovered | map('split') | map('last') | join('; ') }}.
+              Add them on the Proxmox host (host-config nonint add) and run
+              node-config nonint apply-admins first.
+            quiet: true
+
     - name: Sudo by key | Read the sudoers drop-in
       ansible.builtin.slurp:
         src: "{{ sbk_dropin }}"
@@ -121,7 +171,7 @@
         sbk_old: "{{ item.content | b64decode }}"
         sbk_new: >-
           {{ sbk_old | pam_agent_auth([sbk_peruser_line]
-                                      + ([sbk_shared_line] if sbk_shared_live else [])) }}
+                                      + ([sbk_shared_line] if sbk_shared_live and not sbk_drop else [])) }}
       ansible.builtin.set_fact:
         sbk_pam: "{{ sbk_pam + [{'path': item.item, 'new': sbk_new, 'changed': sbk_new != sbk_old}] }}"
       loop: "{{ sbk_pam_read.results }}"
@@ -143,7 +193,8 @@
         # Every file that will change, and those of them that don't exist yet.
         sbk_changes: >-
           {{ ([] if sbk_dropin_ok | bool else [sbk_dropin])
-             + (sbk_pam | selectattr('changed') | map(attribute='path') | list) }}
+             + (sbk_pam | selectattr('changed') | map(attribute='path') | list)
+             + ([sbk_shared] if sbk_drop and sbk_shared_live else []) }}
         sbk_absent: "{{ [] if sbk_dropin_stat.exists else [sbk_dropin] }}"
 
     # --- Back up, then write ---------------------------------------------------------
@@ -164,6 +215,7 @@
             - {path: "{{ sbk_backup }}", mode: "0700"}
             - {path: "{{ sbk_backup }}/files/etc/pam.d", mode: "0700"}
             - {path: "{{ sbk_backup }}/files/etc/sudoers.d", mode: "0700"}
+            - {path: "{{ sbk_backup }}/files/etc/security", mode: "0700"}
           loop_control:
             label: "{{ item.path }}"
 
@@ -235,6 +287,14 @@
       loop_control:
         label: "{{ item.path }}"
 
+    # After the PAM line that read it is gone. The backup above has it, and the
+    # rescue puts it back if a later step fails.
+    - name: Sudo by key | Retire the shared key file
+      ansible.builtin.file:
+        path: "{{ sbk_shared }}"
+        state: absent
+      when: sbk_drop and sbk_shared_live
+
     # --- Check automation still has root ------------------------------------------
     # As the ansible user, outside become, through both of sudo's stacks. -k so
     # no cached credential stands in for the check.
@@ -259,7 +319,12 @@
       ansible.builtin.debug:
         msg:
           - "PAM files asking the agent: {{ sbk_pam | map(attribute='path') | join(', ') }}"
-          - "{{ 'Shared key file ' ~ sbk_shared ~ ' is live (a hand setup), below the per-user line.' if sbk_shared_live else 'No shared key file: per-user files only.' }}"
+          - >-
+            {{ ('Shared key file ' ~ sbk_shared ~ (' would be retired: its PAM line and the file.' if ansible_check_mode else ' retired: its PAM line and the file are gone.'))
+               if sbk_drop and sbk_shared_live
+               else ('Shared key file ' ~ sbk_shared ~ ' is live (a hand setup), below the per-user line. Retire it: node-config nonint drop-shared ' ~ inventory_hostname)
+               if sbk_shared_live
+               else 'No shared key file: per-user files only.' }}
           - "Sudo group: {{ (sbk_group.stdout.split(':')[3] | default('')) or '(empty)' }}"
           - >-
             {{ ('Check mode: a real run backs up first: ' ~ sbk_changes | join(', '))

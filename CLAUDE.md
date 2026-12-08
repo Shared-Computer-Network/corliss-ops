@@ -79,8 +79,8 @@ out and update the docs.
   `/etc/security/sudo_keys.d/%u`. host-config stores no admin list: on the
   host, the sudo group, `authorized_keys` and the sudo key files are the
   record, and the journal (`-t host-config`) the audit trail. Keys are pasted
-  and confirmed by fingerprint on a call; fetching them from the admin's PDS
-  is a follow-up. **Trust flows down only:** `host-config` publishes the
+  (host-config shows the fingerprint; no read-back check since 2026-12-08);
+  fetching them from the admin's PDS is a follow-up. **Trust flows down only:** `host-config` publishes the
   admins' sudo keys into CT 100 (`/var/lib/corliss-ops/admins.list`, `pct
   push`, a count+sha256 trailer; it never runs anything in CT 100 or reads
   from it), and `node-config nonint apply-admins` applies them to the nodes.
@@ -127,7 +127,10 @@ out and update the docs.
   `admins.list`; `authorized_keys` written as the user; the managed
   `sudo_keys.d/<user>` file is the node's record, so a removed admin loses
   sudo and login there, and the account is kept). Logic lives in
-  `filter_plugins/admin_accounts.py`. Never touches the `ansible` user or its
+  `filter_plugins/admin_accounts.py`. A hand setup's shared
+  `/etc/security/sudo_keys` is adopted until `node-config nonint drop-shared
+  <node>` (`-e drop_shared=true`) retires it, which refuses while a key in it
+  is in no one's `sudo_keys.d` file. Never touches the `ansible` user or its
   NOPASSWD sudo, and only reports accounts it didn't make.
 - **Cluster admins live in one place: the public roster record.** (These are
   app-level admins by DID, unrelated to the machine admins above.) It sits in the
@@ -206,7 +209,9 @@ out and update the docs.
   `node-health.yml` judges that record against the config (GPU count, driver,
   failed units, serving). The one
   manual step per node is pasting `node-config nonint print-node-prep`.
-  Production nodes (salmon, orca, GX10, picard) stay hand-built for now; node
+  Production nodes (salmon, orca, GX10, picard) stay hand-built for now.
+  orca and owl are registered for admin access only: never a full
+  `inference.yml` on them (always `--limit`); node
   work is proven on Q02. Kept apart from scn-config because it manages
   machines over SSH rather than containers over the API. See ADR-0014.
 - **Operator commands live in `bin/`, run in place from git.** Every command a
