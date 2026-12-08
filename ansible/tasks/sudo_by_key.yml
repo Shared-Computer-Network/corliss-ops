@@ -176,12 +176,22 @@
           loop: "{{ sbk_changes | difference(sbk_absent) }}"
 
         # The same layout as host-config's backups: files/<path>, and `absent`
-        # for what a rollback deletes.
+        # for what a rollback deletes. copy refuses empty content, and on a
+        # node with a hand setup every file already exists, so an empty list
+        # is an empty file.
         - name: Sudo by key | List the files that did not exist
           ansible.builtin.copy:
             dest: "{{ sbk_backup }}/absent"
             content: "{% for p in sbk_changes | intersect(sbk_absent) %}{{ p }}\n{% endfor %}"
             mode: "0600"
+          when: sbk_changes | intersect(sbk_absent) | length > 0
+
+        - name: Sudo by key | Note that every file existed
+          ansible.builtin.file:
+            path: "{{ sbk_backup }}/absent"
+            state: touch
+            mode: "0600"
+          when: sbk_changes | intersect(sbk_absent) | length == 0
 
         - name: Sudo by key | Remember what to put back
           ansible.builtin.set_fact:
