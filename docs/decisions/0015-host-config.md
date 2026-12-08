@@ -94,7 +94,7 @@ The split between `bin/` and `host/` had also grown by reaction, not design:
     nonint publish-admins [ctid]` writes one file, `/var/lib/corliss-ops/admins.list`
     in CT 100, from each sudo member's `sudo_keys.d/<user>`: root-owned, and
     confirmed by fingerprint at `add`. `authorized_keys` is never the source,
-    because its owner can write it. It runs after every `add`, `remove` and
+    because its owner can write it. It runs after every `add`, `remove`, `remove-key` and
     `init`, and on its own after CT 100 was down. Trust flows down only: the
     file goes in with `pct push`, and the host runs nothing in CT 100 and reads
     nothing back. The file ends with `# end <count> <sha256>`, so a torn or
