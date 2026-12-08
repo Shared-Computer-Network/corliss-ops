@@ -251,7 +251,11 @@
           - "PAM files asking the agent: {{ sbk_pam | map(attribute='path') | join(', ') }}"
           - "{{ 'Shared key file ' ~ sbk_shared ~ ' is live (a hand setup), below the per-user line.' if sbk_shared_live else 'No shared key file: per-user files only.' }}"
           - "Sudo group: {{ (sbk_group.stdout.split(':')[3] | default('')) or '(empty)' }}"
-          - "{{ ('Backed up first: ' ~ sbk_backup) if sbk_saved or sbk_created else 'Nothing needed backing up.' }}"
+          - >-
+            {{ ('Check mode: a real run backs up first: ' ~ sbk_changes | join(', '))
+               if ansible_check_mode and sbk_changes
+               else ('Backed up first: ' ~ sbk_backup) if sbk_saved or sbk_created
+               else 'Nothing changed, so nothing was backed up.' }}
 
   rescue:
     - name: Sudo by key | Put back the files this run changed
