@@ -1,0 +1,314 @@
+---
+# The admins' accounts on an inference node: one per person, no password, the
+# keys host-config confirmed on the Proxmox host for login and for sudo by key
+# (ADR-0015). Comes after tasks/sudo_by_key.yml, which sets up the mechanism;
+# this fills it in.
+#
+#   - ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/admin_accounts.yml"
+#
+# Included by every inference node play. Run alone with
+# --tags sudo_by_key,admin_accounts (node-config nonint apply-admins).
+#
+# The list is /var/lib/corliss-ops/admins.list on CT 100. host-config writes it
+# from the host (publish-admins, and after every add, remove and init); nothing
+# else does. It is checked against its trailer before anything is read from it.
+#
+# For each listed admin: the account (created if missing, with no password and
+# /bin/bash; an existing one is adopted only if it has no usable password),
+# the sudo group, their keys appended to authorized_keys AS THE USER (so a
+# symlink in their home can't turn a root write against the system), and
+# /etc/security/sudo_keys.d/<user> with exactly their listed keys, marked as
+# managed. That managed file is the node's record of what was installed: when
+# a key is no longer listed it comes out of authorized_keys, and when an admin
+# is no longer listed, all their keys do, the file goes and they leave the sudo
+# group. Their account is kept. Accounts and key files not made here (jacob,
+# a hand setup) are reported, never changed. The shared /etc/security/sudo_keys
+# is never touched. Nor is the ansible user.
+
+- name: Admin accounts
+  vars:
+    aa_list: /var/lib/corliss-ops/admins.list
+    aa_keys_dir: /etc/security/sudo_keys.d
+    aa_marker: "# Managed by corliss-ops (tasks/admin_accounts.yml)"
+  block:
+    - name: Admin accounts | Start a run
+      ansible.builtin.set_fact:
+        aa_expected: {}
+        aa_keyfiles: {}
+
+    # --- The list, from CT 100 -------------------------------------------------------
+    - name: Admin accounts | Key types this node's OpenSSH accepts
+      ansible.builtin.command: ssh -Q key
+      register: aa_types
+      changed_when: false
+      check_mode: false
+
+    - name: Admin accounts | Look for the admins list on CT 100
+      ansible.builtin.stat:
+        path: "{{ aa_list }}"
+      delegate_to: localhost
+      become: false
+      run_once: true
+      register: aa_list_stat
+
+    - name: Admin accounts | Stop if host-config has not published
+      ansible.builtin.assert:
+        that: aa_list_stat.stat.exists
+        fail_msg: >-
+          There is no {{ aa_list }} on this control node yet. On the Proxmox host,
+          as root: host-config nonint publish-admins. Nothing was changed.
+        quiet: true
+
+    - name: Admin accounts | Read the admins list
+      ansible.builtin.slurp:
+        src: "{{ aa_list }}"
+      delegate_to: localhost
+      become: false
+      run_once: true
+      register: aa_list_read
+
+    # The filter fails, before any change, on a list that doesn't match its
+    # trailer, an empty one, a name it won't make, or a key line it won't use.
+    - name: Admin accounts | Check the list and parse it
+      ansible.builtin.set_fact:
+        aa_admins: "{{ aa_list_read.content | b64decode | admins_list(aa_types.stdout_lines) }}"
+        aa_published: "{{ (aa_list_read.content | b64decode).splitlines()[0] | regex_replace('^# ?', '') }}"
+
+    - name: Admin accounts | Read each admin's keys with this node's ssh-keygen
+      ansible.builtin.command: ssh-keygen -lf -
+      args:
+        stdin: "{{ item.value | join('\n') }}"
+      loop: "{{ aa_admins | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      register: aa_fps
+      changed_when: false
+      check_mode: false
+      failed_when: aa_fps.rc != 0 or (aa_fps.stdout_lines | length) != (item.value | length)
+
+    - name: Admin accounts | Note the fingerprints to expect
+      ansible.builtin.set_fact:
+        aa_expected: >-
+          {{ aa_expected | combine({item.item.key: item.stdout_lines
+             | map('regex_replace', '^\S+ (\S+) .*$', '\1') | sort}) }}
+      loop: "{{ aa_fps.results }}"
+      loop_control:
+        label: "{{ item.item.key }}"
+
+    # --- The node as it is -------------------------------------------------------------
+    - name: Admin accounts | Check sudo by key is set up here
+      ansible.builtin.stat:
+        path: "{{ aa_keys_dir }}"
+      register: aa_keys_dir_stat
+
+    - name: Admin accounts | Stop if it is not
+      ansible.builtin.assert:
+        that: aa_keys_dir_stat.stat.isdir | default(false)
+        fail_msg: "{{ aa_keys_dir }} is missing: run --tags sudo_by_key first (node-config nonint apply-admins does both)."
+        quiet: true
+
+    - name: Admin accounts | Read the accounts
+      ansible.builtin.getent:
+        database: "{{ item }}"
+      loop: [passwd, shadow, group]
+
+    - name: Admin accounts | Find the sudo key files
+      ansible.builtin.find:
+        paths: "{{ aa_keys_dir }}"
+        file_type: file
+        hidden: false
+      register: aa_kf_find
+
+    - name: Admin accounts | Read them
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ aa_kf_find.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: aa_kf_read
+
+    - name: Admin accounts | Tell the managed ones from the rest
+      ansible.builtin.set_fact:
+        aa_keyfiles: "{{ aa_keyfiles | combine({item.item.path | basename: item.content | b64decode | admin_keyfile}) }}"
+      loop: "{{ aa_kf_read.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Admin accounts | Work out what changes
+      vars:
+        aa_passwd: "{{ ansible_facts.getent_passwd }}"
+        aa_shadow: "{{ ansible_facts.getent_shadow }}"
+      ansible.builtin.set_fact:
+        aa_changes: "{{ aa_admins | admin_changes(aa_keyfiles) }}"
+        aa_existing: "{{ aa_admins | list | select('in', aa_passwd) | list }}"
+        aa_sudo_members: "{{ (ansible_facts.getent_group.sudo[2] | default('')).split(',') | select | list }}"
+        # PAM falls through to common-auth, so an account with a usable
+        # password would get password sudo (filter_plugins/admin_accounts.py).
+        aa_with_password: "{{ aa_shadow | admin_has_password }}"
+        aa_problems: "{{ aa_admins | admin_problems(aa_passwd, aa_shadow) }}"
+
+    - name: Admin accounts | Stop on an account it won't adopt
+      ansible.builtin.assert:
+        that: aa_problems | length == 0
+        fail_msg: >-
+          {{ aa_problems | join('; ') }}. Lock its password (passwd -l), or
+          rename the account, then run this again. Nothing was changed.
+        quiet: true
+
+    # --- Accounts and keys -------------------------------------------------------------
+    # '*': no password, which is not the same as locked ('!'): sshd can refuse
+    # a locked account even with a valid key.
+    - name: Admin accounts | Create the missing accounts
+      ansible.builtin.user:
+        name: "{{ item }}"
+        groups: [sudo]
+        shell: /bin/bash
+        create_home: true
+        password: "*"
+      loop: "{{ aa_admins | list | difference(aa_existing) }}"
+
+    - name: Admin accounts | Put each admin in the sudo group
+      ansible.builtin.user:
+        name: "{{ item }}"
+        groups: [sudo]
+        append: true
+      loop: "{{ aa_existing }}"
+
+    - name: Admin accounts | Read the accounts again (new homes)
+      ansible.builtin.getent:
+        database: passwd
+
+    - name: Admin accounts | Look at each admin's ~/.ssh
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop: "{{ aa_admins | admin_ssh_paths(ansible_facts.getent_passwd) }}"
+      register: aa_ssh_stat
+
+    - name: Admin accounts | Stop on a symlink in an admin's ~/.ssh
+      ansible.builtin.assert:
+        that: aa_ssh_stat.results | selectattr('stat.islnk', 'defined') | selectattr('stat.islnk') | list | length == 0
+        fail_msg: >-
+          {{ aa_ssh_stat.results | selectattr('stat.islnk', 'defined') | selectattr('stat.islnk')
+             | map(attribute='item') | join(', ') }} is a symlink; not writing through it.
+        quiet: true
+
+    # As the user: their home is theirs, so they write it, and root never
+    # follows a link they control. Pipelining hands the module over stdin, so
+    # becoming an unprivileged user needs no ACLs on the node.
+    - name: Admin accounts | Add each admin's keys to their authorized_keys
+      ansible.posix.authorized_key:
+        user: "{{ item.0.key }}"
+        key: "{{ item.1 }}"
+        state: present
+        manage_dir: true
+        exclusive: false
+      become_user: "{{ item.0.key }}"
+      vars:
+        ansible_pipelining: true
+      loop: "{{ aa_admins | dict2items | subelements('value') }}"
+      loop_control:
+        label: "{{ item.0.key }} {{ item.1.split()[2] | default(item.1.split()[0]) }}"
+      when: item.0.key in ansible_facts.getent_passwd
+
+    - name: Admin accounts | Take out keys no longer listed (rotated)
+      ansible.posix.authorized_key:
+        user: "{{ item.0.key }}"
+        key: "{{ item.1 }}"
+        state: absent
+      become_user: "{{ item.0.key }}"
+      vars:
+        ansible_pipelining: true
+      loop: "{{ aa_changes.dropped | dict2items | subelements('value') }}"
+      loop_control:
+        label: "{{ item.0.key }} {{ item.1.split()[2] | default(item.1.split()[0]) }}"
+      when: item.0.key in ansible_facts.getent_passwd
+
+    # Root-owned: a key file the user could write would let anything running
+    # as them give itself sudo. The first line marks it as managed, which is
+    # what makes a later revocation possible.
+    - name: Admin accounts | Write each admin's sudo key file
+      ansible.builtin.copy:
+        dest: "{{ aa_keys_dir }}/{{ item.key }}"
+        content: |
+          {{ aa_marker }}: {{ item.key }}'s keys, from host-config's admins. Do not edit.
+          {{ item.value | join('\n') }}
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ aa_admins | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
+    - name: Admin accounts | Read back each sudo key file with ssh-keygen
+      ansible.builtin.command: ssh-keygen -lf {{ aa_keys_dir }}/{{ item.key }}
+      loop: "{{ aa_admins | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      register: aa_readback
+      changed_when: false
+      failed_when: >-
+        aa_readback.rc != 0
+        or (aa_readback.stdout_lines | map('regex_replace', '^\S+ (\S+) .*$', '\1') | sort)
+           != aa_expected[item.key]
+      when: not ansible_check_mode
+
+    # --- Revocation ---------------------------------------------------------------------
+    - name: Admin accounts | Revoke | Take their keys out of authorized_keys
+      ansible.posix.authorized_key:
+        user: "{{ item.0.key }}"
+        key: "{{ item.1 }}"
+        state: absent
+      become_user: "{{ item.0.key }}"
+      vars:
+        ansible_pipelining: true
+      loop: "{{ aa_changes.revoke | dict2items | subelements('value') }}"
+      loop_control:
+        label: "{{ item.0.key }} {{ item.1.split()[2] | default(item.1.split()[0]) }}"
+      when: item.0.key in ansible_facts.getent_passwd
+
+    - name: Admin accounts | Revoke | Take them out of the sudo group
+      ansible.builtin.command: gpasswd -d {{ item }} sudo
+      loop: "{{ aa_changes.revoke | list | select('in', aa_sudo_members) | list }}"
+
+    - name: Admin accounts | Revoke | Remove their sudo key file
+      ansible.builtin.file:
+        path: "{{ aa_keys_dir }}/{{ item }}"
+        state: absent
+      loop: "{{ aa_changes.revoke | list }}"
+
+    # --- Check, record, report -------------------------------------------------------------
+    - name: Admin accounts | Check the ansible user's sudo
+      ansible.builtin.command: sudo -k -n true
+      become: false
+      changed_when: false
+      check_mode: false
+
+    - name: Admin accounts | Log the run to the node's journal
+      ansible.builtin.command: >-
+        logger -t corliss-ops -p authpriv.notice --
+        "admin accounts applied from CT 100: {{ aa_admins | list | join(', ') }}
+        {{- ('; revoked ' ~ (aa_changes.revoke | list | join(', '))) if aa_changes.revoke else '' }}
+        {{- ('; rotated keys out for ' ~ (aa_changes.dropped | list | join(', '))) if aa_changes.dropped else '' }}
+        ({{ aa_published }})"
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Admin accounts | Look for the shared key file
+      ansible.builtin.stat:
+        path: /etc/security/sudo_keys
+      register: aa_shared
+
+    - name: Admin accounts | Summary
+      vars:
+        aa_unmanaged: >-
+          {{ aa_sudo_members | admin_unmanaged(aa_keyfiles, aa_admins, aa_changes.revoke,
+                                               aa_with_password, aa_keys_dir) }}
+      ansible.builtin.debug:
+        msg:
+          - "From: {{ aa_published }}"
+          - "Admins: {{ aa_admins | list | join(', ') }}"
+          - "Revoked: {{ (aa_changes.revoke | list | join(', ')) or 'none' }} (accounts kept)"
+          - "Keys rotated out: {{ (aa_changes.dropped | list | join(', ')) or 'none' }}"
+          - "Not made here, left alone: {{ aa_unmanaged | join('; ') or 'nothing' }}"
+          - "{{ 'Shared key file /etc/security/sudo_keys is live (a hand setup), below the per-user line.' if aa_shared.stat.exists else 'No shared key file.' }}"

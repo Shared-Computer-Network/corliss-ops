@@ -164,6 +164,17 @@
     group: root
     mode: "0700"
 
+# The host's host-config pushes the admins' keys here (admins.list), for the
+# inference nodes; pct push needs the directory to exist. node-config's facts
+# history lives under it too. Backed up by zai-backup.
+- name: Ensure /var/lib/corliss-ops exists
+  ansible.builtin.file:
+    path: /var/lib/corliss-ops
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
 # Autodeploy (ADR-0013): a timer runs bin/zai-autodeploy, which provisions each
 # app set to `latest` when a newer release tag appears. Symlinked, not copied,
 # like the backup units, so a `git pull` changes them.

@@ -182,18 +182,27 @@ itself from this repo.
    ```
 
 7. Give a person admin access. Admins have an account on the Proxmox host
-   only (CT 100 is reached from there with `sudo pct enter 100`). The account
-   has no password: they log in with their SSH key, and sudo is approved by the
-   same key through their forwarded agent (with Secretive, a Touch ID tap). On
-   the host, as root, once per host, then once per person:
+   and on the inference nodes, never inside containers (CT 100 is reached from
+   the host with `sudo pct enter 100`). The account has no password: they log
+   in with their SSH key, and sudo is approved by the same key through their
+   forwarded agent (with Secretive, a Touch ID tap). On the host, as root, once
+   per host, then once per person:
 
    ```bash
    host-config nonint init                 # keep a second root session open first
-   host-config nonint add jsayles < key.pub    # asks for the fingerprint, read back on a call
+   host-config nonint add jsayles < key.pub    # asks for the fingerprint, read back on a call;
+                                           #   then publishes the admins to CT 100
    sudo host-config nonint test            # from the admin's own session: sudo by key, live
    ```
 
-   Or run `host-config` for the menu. See [Admin access](docs/README.md#admin-access).
+   Then in CT 100, give them the inference nodes:
+
+   ```bash
+   node-config nonint apply-admins         # every node, or name some
+   ```
+
+   Step by step, including removing someone: the
+   [operator's guide](docs/operators.md). Reference: [Admin access](docs/README.md#admin-access).
 
 8. Keep the service containers' Debian packages current. Check first, then
    apply. The summary gives one line per CT, and it names any package a role
@@ -237,7 +246,9 @@ ansible-vault edit group_vars/all/vault.yml
 ## Documentation
 
 Full reference docs live in [`docs/`](docs/README.md) — the bootstrap process,
-architecture, networking, and a note for every role.
+architecture, networking, and a note for every role. Day-to-day operation (the
+three commands, adding and removing admins) is in the
+[operator's guide](docs/operators.md).
 
 ## Principles
 

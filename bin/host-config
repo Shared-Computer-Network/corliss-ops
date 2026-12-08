@@ -16,6 +16,9 @@
 #   host-config nonint list                        # each admin and their keys
 #   host-config nonint test [user]                 # sudo by key, live, through the
 #                                                  #   admin's forwarded agent
+#   host-config nonint publish-admins [ctid]       # give the admins' keys to CT 100,
+#                                                  #   for the inference nodes; add,
+#                                                  #   remove and init do it themselves
 #   host-config nonint prove-peruser [user] [--yes]  # show that per-user sudo key
 #                                                  #   files (sudo_keys.d/%u) work here
 #   host-config nonint drop-shared [user] [--yes]  # retire the shared sudo key file
@@ -34,6 +37,13 @@
 # group says who, ~/.ssh/authorized_keys holds their login keys, and
 # /etc/security/sudo_keys.d/<user> (root-owned) the keys that approve their
 # sudo. Every change is logged to the journal (journalctl -t host-config).
+#
+# The same admins get accounts on the inference nodes (never in containers).
+# publish-admins pushes each admin's sudo keys into CT 100 as one file, and
+# node-config applies it there. Trust flows down only: the host writes into
+# CT 100 with pct push, runs nothing in it and reads nothing back. And nothing
+# on the internal network, CT 100 included, may SSH to the host: everything on
+# the host goes through this tool.
 #
 # Every edit to PAM, sudoers or sshd is checked before it is live and backed up
 # first, under /var/lib/corliss-ops/host-config/backups, for rollback.
@@ -88,6 +98,15 @@ SHARED_KEYS=/etc/security/sudo_keys
 SUDOERS_DROPIN=/etc/sudoers.d/ssh-agent-auth
 SUDOERS_LINE='Defaults env_keep += "SSH_AUTH_SOCK"'
 SSHD_DROPIN=/etc/ssh/sshd_config.d/00-no-password.conf
+# Nothing on vmbr1 (CT 100, the service CTs) logs in to the host. A plain
+# DenyUsers, not a Match block: a Match in a drop-in would run on into the
+# rest of sshd_config.
+INTERNAL_DROPIN=/etc/ssh/sshd_config.d/00-no-internal.conf
+INTERNAL_DENY='*@10.1.1.0/24'
+# Where the nodes' admin list goes, in the control node (ADR-0015).
+CONTROL_CTID=100
+CONTROL_HOSTNAME=ansible-control
+ADMINS_LIST=/var/lib/corliss-ops/admins.list
 PAM_SUDO=/etc/pam.d/sudo
 PAM_SUDO_I=/etc/pam.d/sudo-i
 # The module reads the key file named for the account being authenticated, so
@@ -114,6 +133,7 @@ usage: host-config
        host-config nonint remove <user> [--yes] [--force]
        host-config nonint list
        host-config nonint test [user]
+       host-config nonint publish-admins [ctid]
        host-config nonint prove-peruser [user] [--yes]
        host-config nonint drop-shared [user] [--yes]
        host-config nonint install-monitor-agent [ctid]
@@ -669,6 +689,37 @@ KbdInteractiveAuthentication no"
   fi
 }
 
+internal_denied() {
+  sshd -T 2>/dev/null | grep -qixF "denyusers $INTERNAL_DENY"
+}
+
+# CT 100 has no business on the host's SSH: what runs on the host runs through
+# host-config, here. So a container that is broken into can't even try a key
+# or a relayed agent signature. Only addresses on vmbr1 are refused; the LAN,
+# and root logins between cluster peers, are not touched.
+init_internal() {
+  sshd -T >/dev/null || die "sshd -T fails, so the effective SSH config can't be read; fix that first"
+  if internal_denied; then
+    ok "SSH from the internal network is refused (sshd -T)"
+    return 0
+  fi
+  backup "$INTERNAL_DROPIN"
+  write_file "$INTERNAL_DROPIN" 0644 "# Managed by corliss-ops (host-config init). Nothing on the internal
+# network (CT 100, the service CTs) logs in to the host.
+DenyUsers $INTERNAL_DENY"
+  if ! sshd -t; then
+    restore_from "$RUN_BACKUP" "$INTERNAL_DROPIN"
+    die "sshd -t failed with $INTERNAL_DROPIN; it was put back as it was"
+  fi
+  systemctl try-restart ssh.service
+  if internal_denied; then
+    done_ "SSH from the internal network refused ($INTERNAL_DROPIN)"
+    audit "refused SSH from the internal network ($INTERNAL_DROPIN)"
+  else
+    warn "$INTERNAL_DROPIN is in place but sshd -T does not show it: an earlier DenyUsers wins"
+  fi
+}
+
 # The repo's bin/ on root's PATH, as on CT 100, and a link in /usr/local/sbin
 # so `sudo host-config` works too: sudo's secure_path ignores profile.d.
 init_path() {
@@ -712,10 +763,94 @@ EOF
   init_migrate
   init_pam
   init_sshd
+  init_internal
   init_path
+  echo
+  publish_or_warn
   echo
   [ -z "$RUN_BACKUP" ] || echo "Backed up first: $RUN_BACKUP"
   echo "Now, from a second session as your own account: sudo host-config nonint test"
+}
+
+# --- Publish: the admins, for the inference nodes ---------------------------------
+# One file in CT 100, from each admin's sudo key file: root-owned here, and
+# confirmed by fingerprint when added. authorized_keys is never the source:
+# its owner can write it. One line per key, then a trailer with the count and
+# the body's sha256, so a torn or truncated file is refused on the CT 100 side
+# rather than read as "these admins were removed". Pushed with pct push: the
+# host runs nothing in CT 100 and reads nothing back from it.
+
+# control_ct <ctid> — fail, saying why, unless it is the running control node.
+control_ct() {
+  local name
+  pct status "$1" 2>/dev/null | grep -q 'status: running' \
+    || { echo "CT $1 is not running"; return 1; }
+  name="$(pct config "$1" 2>/dev/null | awk '$1 == "hostname:" { print $2 }')"
+  [ "$name" = "$CONTROL_HOSTNAME" ] \
+    || { echo "CT $1 is '${name:-?}', not the control node ($CONTROL_HOSTNAME); pass its CTID"; return 1; }
+}
+
+publish_admins() {
+  local ctid="$1" user line body="" keys users=0 n=0 tmp why fps=()
+  why="$(control_ct "$ctid")" || { warn "$why"; return 1; }
+  while IFS= read -r user; do
+    if ! [[ "$user" =~ $NAME_RE ]]; then
+      warn "$user is not an account name the nodes accept; left out"
+      continue
+    fi
+    if [ ! -s "$KEYS_DIR/$user" ]; then
+      warn "$user has no $KEYS_DIR/$user; left out (add their key: host-config nonint add $user)"
+      continue
+    fi
+    keys=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+      if ! key_check "$line" >/dev/null; then
+        warn "$KEYS_DIR/$user: a line that is not one public key; left out"
+        continue
+      fi
+      body+="$user $KEY_LINE"$'\n'
+      fps+=("$user $KEY_FP")
+      keys=$((keys + 1))
+    done < "$KEYS_DIR/$user"
+    [ "$keys" -eq 0 ] || { users=$((users + 1)); n=$((n + keys)); }
+  done < <(sudo_members | sort)
+  if [ "$users" -eq 0 ]; then
+    warn "no admin has a sudo key here: nothing was published, and the nodes keep their last list"
+    return 1
+  fi
+  tmp="$(mktemp)"
+  {
+    echo "# Admins of $(hostname), published by host-config (corliss-ops $VERSION) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "# For the inference nodes. Do not edit: node-config applies it, and the next publish replaces it."
+    printf '%s' "$body"
+    echo "# end $n $(printf '%s' "$body" | sha256sum | cut -d' ' -f1)"
+  } > "$tmp"
+  if ! pct push "$ctid" "$tmp" "$ADMINS_LIST" --perms 0644 2>/dev/null; then
+    rm -f "$tmp"
+    warn "pct push to CT $ctid failed: does $(dirname "$ADMINS_LIST") exist there? (scn-config: Control Node Setup)"
+    return 1
+  fi
+  rm -f "$tmp"
+  printf '%s\n' "${fps[@]}" | sed 's/^/  publish  /'
+  done_ "$users admin(s), $n key(s) → CT $ctid:$ADMINS_LIST"
+  audit "published $users admins ($n keys) to CT $ctid: $(IFS=';'; echo "${fps[*]}")"
+  echo "On the nodes from CT $ctid: node-config nonint apply-admins"
+}
+
+# After add, remove and init: the admin change stands even if this fails.
+publish_or_warn() {
+  publish_admins "$CONTROL_CTID" \
+    || warn "the nodes' admin list was not updated. Then: host-config nonint publish-admins [ctid]"
+}
+
+nonint_publish_admins() {
+  [ $# -le 1 ] || usage
+  [ $# -eq 0 ] || [[ "$1" =~ ^[0-9]+$ ]] || die "the CTID must be a number (got '$1')"
+  need_init
+  load_key_types
+  lock
+  publish_admins "${1:-$CONTROL_CTID}" || die "nothing was published"
 }
 
 # --- Add ------------------------------------------------------------------------
@@ -770,6 +905,8 @@ add_apply() {
   audit "added key $KEY_FP ($KEY_DESC) for $user; fingerprint confirmed on a call"
   echo
   echo "$user can log in with this key, and sudo asks their agent for it."
+  echo
+  publish_or_warn
 }
 
 nonint_add() {
@@ -908,6 +1045,8 @@ nonint_remove() {
   echo "Removed:"
   printf '  %s\n' "${removed[@]}"
   [ -z "$RUN_BACKUP" ] || echo "Backed up first: $RUN_BACKUP"
+  echo
+  publish_or_warn
 }
 
 # --- List -----------------------------------------------------------------------
@@ -951,6 +1090,12 @@ nonint_list() {
     fi
   done < <(sudo_members)
   [ "$any" = 1 ] || echo "No accounts in the sudo group."
+  echo
+  if internal_denied; then
+    echo "SSH from the internal network (CT 100, the service CTs): refused."
+  else
+    warn "SSH from the internal network is not refused yet: run Init"
+  fi
   if [ -d "$KEYS_DIR" ]; then
     for f in "$KEYS_DIR"/*; do
       [ -e "$f" ] || continue
@@ -1219,6 +1364,9 @@ do_init_menu() {
 through their forwarded agent, and SSH by key only. Adopts what is
 already here and changes only what is missing.
 
+Also refuses SSH from the internal network (CT 100, the service
+CTs), and publishes the admins to CT 100 for the inference nodes.
+
 Keep a SECOND session open as root (sudo -i) before you run this.
 If sudo breaks, that session is the way back." || return 0
   ASSUME_YES=1
@@ -1285,6 +1433,15 @@ retire the shared file $SHARED_KEYS." 14 "$WT_WIDTH" 2 \
   esac
 }
 
+do_publish_menu() {
+  yesno "Publish Admins" "Publish" "Give each admin's sudo keys to the control node (CT $CONTROL_CTID), for
+the inference nodes. Add, Remove and Init do this themselves; this is
+for after CT $CONTROL_CTID was down. Then, in CT $CONTROL_CTID:
+
+  node-config nonint apply-admins" || return 0
+  in_terminal nonint_publish_admins
+}
+
 do_monitor_menu() {
   yesno "Monitoring Agent" "Install" "Install or update the Beszel monitoring agent on this host. Its
 inputs (the hub's address, the agent token, the pins) are read from
@@ -1300,7 +1457,7 @@ interactive() {
   while true; do
     choice="$(whiptail --backtitle "$BACKTITLE" --title "$TITLE" \
       --ok-button Select --cancel-button Finish \
-      --menu "" 18 "$WT_WIDTH" 8 \
+      --menu "" 19 "$WT_WIDTH" 9 \
       "1 Bootstrap" " Build the control node (CT 100)" \
       "2 Init Admin Access" " Sudo by SSH key, SSH by key only" \
       "3 Add Admin" " An account from a pasted public key" \
@@ -1308,7 +1465,8 @@ interactive() {
       "5 List Admins" " Each admin and their keys" \
       "6 Test" " Sudo by key through your forwarded agent" \
       "7 Per-user Keys" " Prove them, then retire the shared file" \
-      "8 Monitoring Agent" " Install or update the Beszel agent" \
+      "8 Publish Admins" " Admins' keys to CT 100, for the nodes" \
+      "9 Monitoring Agent" " Install or update the Beszel agent" \
       3>&1 1>&2 2>&3)" || exit 0
     case "$choice" in
       1\ *) do_bootstrap_menu ;;
@@ -1318,7 +1476,8 @@ interactive() {
       5\ *) in_terminal nonint_list ;;
       6\ *) in_terminal nonint_test ;;
       7\ *) do_peruser_menu ;;
-      8\ *) do_monitor_menu ;;
+      8\ *) do_publish_menu ;;
+      9\ *) do_monitor_menu ;;
     esac
   done
 }
@@ -1339,6 +1498,7 @@ case "${1:-}" in
       test) nonint_test "$@" ;;
       prove-peruser) nonint_prove_peruser "$@" ;;
       drop-shared) nonint_drop_shared "$@" ;;
+      publish-admins) nonint_publish_admins "$@" ;;
       install-monitor-agent) nonint_install_monitor_agent "$@" ;;
       rollback) nonint_rollback "$@" ;;
       *) usage ;;

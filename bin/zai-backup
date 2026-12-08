@@ -34,13 +34,15 @@ backup_paths=(
   /root/.ssh/id_ed25519.pub
   /root/.zai-secrets                              # auto-generated secrets (object-store key, restic pw)
 )
-# Backed up only if present: neither exists until the first assignment or node.
-# local.yml is the cluster's config (CTIDs, domains, inference nodes); the
-# nodes directory is node-config's facts history, the record of what each node
-# ran against that config (ADR-0014).
+# Backed up only if present: none exists until the first assignment, node or
+# publish. local.yml is the cluster's config (CTIDs, domains, inference nodes);
+# the nodes directory is node-config's facts history, the record of what each
+# node ran against that config (ADR-0014); admins.list is the host's admins
+# as host-config last published them, which the nodes are given (ADR-0015).
 backup_optional_paths=(
   /opt/corliss-ops/ansible/inventory/local.yml
   /var/lib/corliss-ops/nodes
+  /var/lib/corliss-ops/admins.list
 )
 # restic forget --prune retention, applied after each run.
 keep_daily=7

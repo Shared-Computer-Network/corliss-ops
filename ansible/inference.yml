@@ -22,7 +22,10 @@
 # a firmware step. See docs/roles/nvidia_cuda.md.
 #
 # Every play first turns off password SSH (tasks/sshd_keys_only.yml) and sets
-# up sudo by SSH key (tasks/sudo_by_key.yml), before any vendor role.
+# up sudo by SSH key (tasks/sudo_by_key.yml), then gives each of the Proxmox
+# host's admins an account, from the list host-config published into CT 100
+# (tasks/admin_accounts.yml), before any vendor role. Those three alone:
+# node-config nonint apply-admins.
 
 - name: Configure NVIDIA inference nodes
   hosts: nvidia_nodes
@@ -38,6 +41,12 @@
         apply:
           tags: sudo_by_key
       tags: sudo_by_key
+    - name: Admin accounts from host-config's admins
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/tasks/admin_accounts.yml"
+        apply:
+          tags: admin_accounts
+      tags: admin_accounts
   # Tagged so the driver can be run alone (--tags nvidia_cuda), e.g. to repair
   # it without touching the llama.cpp build.
   roles:
@@ -60,5 +69,11 @@
         apply:
           tags: sudo_by_key
       tags: sudo_by_key
+    - name: Admin accounts from host-config's admins
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/tasks/admin_accounts.yml"
+        apply:
+          tags: admin_accounts
+      tags: admin_accounts
   roles:
     - intel_xpu
