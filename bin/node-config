@@ -25,6 +25,10 @@
 #                                                   #   nodes, all or some: accounts,
 #                                                   #   keys, sudo by key; removed
 #                                                   #   admins lose sudo and login
+#   node-config nonint drop-shared orca q01         # retire a hand setup's shared
+#                                                   #   /etc/security/sudo_keys, once
+#                                                   #   every key in it has a per-user
+#                                                   #   file (after apply-admins)
 #   node-config nonint remove q02b                  # drop the node's config; its facts
 #                                                   #   history stays
 #
@@ -82,6 +86,7 @@ usage: node-config
        node-config nonint set-power-limit <name> <watts>
        node-config nonint configure-vm <name> [vmid]
        node-config nonint apply-admins [node...]
+       node-config nonint drop-shared <node>...
        node-config nonint remove <name>
 EOF
   exit 64
@@ -309,6 +314,15 @@ nonint_apply_admins() {
   else
     ansible-playbook inference.yml --tags sudo_by_key,admin_accounts
   fi
+}
+
+# A shared key file lets any key in it approve sudo for any account. Retire it
+# once apply-admins has given everyone in it a per-user file; the play refuses
+# otherwise. Always named nodes: never every node at once.
+nonint_drop_shared() {
+  [ $# -gt 0 ] || die "usage: node-config nonint drop-shared <node>...  (name each node)"
+  local IFS=,
+  ansible-playbook inference.yml --tags sudo_by_key --limit "$*" -e drop_shared=true
 }
 
 nonint_remove() {
@@ -585,6 +599,7 @@ case "${1:-}" in
       set-power-limit) shift; nonint_set_power_limit "$@" ;;
       configure-vm) shift; nonint_configure_vm "$@" ;;
       apply-admins) shift; nonint_apply_admins "$@" ;;
+      drop-shared) shift; nonint_drop_shared "$@" ;;
       remove) shift; nonint_remove "$@" ;;
       *) usage ;;
     esac

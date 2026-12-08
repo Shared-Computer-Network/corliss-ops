@@ -351,8 +351,16 @@ vault's ADR-001) and are reached for inference by the LiteLLM gateway. The
 `llama-server` in the `litellm` CT (see [`litellm`](roles/litellm.md)), so
 embeddings survive any node being down.
 
-The production nodes (salmon, orca, GX10, picard) are still built by hand and
-are not registered. Node work is proven on the Q02 QuadBox first.
+The production nodes (salmon, orca, GX10, picard) are still built by hand.
+Node work is proven on the Q02 QuadBox first. Some hand-built nodes are
+registered **for admin access only**: orca and owl (transcription) in heron's
+CT 100, since 2026-12-08. On those, `node-config` reads facts and runs
+`apply-admins` and `drop-shared`, which touch only `--tags
+sudo_by_key,admin_accounts`. **Never run a full `inference.yml` on them**: the
+vendor roles would install the driver stack and `llama-server` over what was
+set up by hand. A hand-run `ansible-playbook inference.yml` needs `--limit`
+for that reason. Their health check fails on `llama-server.service: not
+installed`, which is expected.
 
 ### Version, config, data
 
@@ -397,6 +405,7 @@ ansible-playbook inference.yml --limit q02b              # NVIDIA: nvidia_cuda +
 ansible-playbook inference.yml --limit q02b --tags nvidia_cuda   # NVIDIA: the driver alone
 ansible-playbook inference.yml --limit q02b --tags sudo_by_key   # any node: sudo by SSH key alone
 node-config nonint apply-admins q02b                     # the Proxmox host's admins on the node
+node-config nonint drop-shared q01                       # retire a hand setup's shared sudo key file
 node-config nonint set-power-limit q02a 150              # Intel Max: watts per card, before its run
 ansible-playbook inference.yml --limit q02a              # Intel Max: intel_xpu (reboots up to twice)
 node-config nonint configure-vm q02a 201                 # a VM node: record its VMID, configure the VM
@@ -423,7 +432,8 @@ where it has its own auth stack (Debian 13). The PAM edit goes through the
 `pam_agent_auth` filter, which refuses a `pam_ssh_agent_auth` line it did not
 write and fails unless nothing else in the file changes. A hand setup with a
 shared `/etc/security/sudo_keys` is adopted: its line stays, below the
-per-user one. Each run backs up what it changes under
+per-user one, until `node-config nonint drop-shared <node>` retires it (on
+the inference nodes, below). Each run backs up what it changes under
 `/var/lib/corliss-ops/sudo-by-key/backups/` on the node, puts it back if a
 later step fails, and ends by checking that the `ansible` user's NOPASSWD sudo
 still works. The task holds no identities. The admins' accounts and keys
@@ -574,7 +584,7 @@ and CT 100's are independent, so `git pull` on the host first. See
 | ------- | ---- |
 | `host-config nonint bootstrap [ctid]` | Build CT 100 and hand it the API token (`ansible/files/bootstrap-host.sh`). See [Bootstrap process](#bootstrap-process) |
 | `host-config nonint init [--yes]` | Set up [admin access](#admin-access). Adopts what is already there; safe to rerun |
-| `host-config nonint add <user>` | An admin from a pasted public key (stdin), after the fingerprint is read back on a call |
+| `host-config nonint add <user>` | An admin from a pasted public key (stdin). Shows its fingerprint; where the key came from is the operator's check |
 | `host-config nonint remove <user> [--yes] [--force]` | Their keys, sudo key file and account; the home is kept. Refuses your own account, and the last admin with a sudo key unless `--force` |
 | `host-config nonint remove-key <user> <fingerprint> [--yes]` | One key out of their login and sudo keys, named by its fingerprint or its last 8+ characters; the account and their other keys stay. Refuses their last key for login or sudo |
 | `host-config nonint list` | Each sudo account with its login and sudo key fingerprints |
@@ -678,6 +688,12 @@ reaches the host.
    fingerprint. Such a key (one from before the node was managed, or one they
    added) was never in a managed file, so rotation and removal never take it
    out: remove it by hand if it shouldn't be there.
+5. **Retiring a shared key file.** `node-config nonint drop-shared <node>...`
+   (named nodes only) runs `--tags sudo_by_key -e drop_shared=true`. It
+   refuses, changing nothing, while any key in `/etc/security/sudo_keys` is in
+   no one's `sudo_keys.d` file, so run `apply-admins` first. Then it takes the
+   shared line out of sudo's PAM files and deletes the file, both backed up
+   and put back if a later step fails. Nothing recreates it.
 
 **Proven on q02a (Ubuntu 24.04), 2026-12-08:** with no shared file, sudo by
 key through `sudo_keys.d/jsayles` worked, so Ubuntu's

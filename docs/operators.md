@@ -90,16 +90,14 @@ They send you the **public** key: one line, starting with its type, for
 example `ecdsa-sha2-nistp384 AAAA… jacob@picard`. A private key is never sent,
 and host-config refuses one.
 
-**2. Get on a call with them. On the Proxmox host:**
+**2. On the Proxmox host:**
 
 ```bash
 sudo host-config nonint add <user>     # paste the key, Enter, then Ctrl-D
 ```
 
-host-config shows the key's fingerprint. They read theirs out (Secretive
-shows it, or `ssh-keygen -lf <key>.pub`), and you type its last 8 characters.
-That check, made by people on a call, is what proves the key is theirs.
-host-config then:
+Take the key only from a channel you trust to be them. host-config doesn't
+check where it came from. It shows the key's fingerprint, then:
 - creates the account;
 - installs the key for login and for sudo;
 - reads both back with `ssh-keygen`;
@@ -118,6 +116,14 @@ node-config nonint apply-admins          # every node; or name some: apply-admin
 
 Each node's Summary lists the admins it now has, and anything on the node
 corliss-ops didn't make (see below).
+
+If the node was set up by hand with a shared `/etc/security/sudo_keys`, the
+`sudo_by_key` Summary says so. Once each admin's sudo works there
+(`sudo -k; sudo true`, step 5), retire it:
+
+```bash
+node-config nonint drop-shared <node>    # refuses while a key in it has no per-user file
+```
 
 **4. They set up SSH.** In their `~/.ssh/config`:
 
@@ -220,6 +226,7 @@ Secretive's keys can't be copied off the Mac.
 
 | Message | Meaning, and what to do |
 | ------- | ----------------------- |
+| sudo asks for a password (`[sudo] password for <user>:`) | The key check found no forwarded agent with your key, and fell through to a password you don't have. Reconnect with `ssh -A <node>` (nodes don't forward by default), and check that `ssh-add -l` lists the key host-config has for you. Ctrl-C the prompt. |
 | `Login keys not from host-config, left alone: hadsie SHA256:… (ED25519)` | A key in that admin's `authorized_keys` on the node that the host didn't publish: often their old key, from before the node was managed. corliss-ops never installed it, so it never removes it. If it shouldn't be there, take it out on the node, as that user. |
 | `jacob (sudo group, HAS A PASSWORD: password sudo)` | An account corliss-ops didn't make, which a password unlocks for sudo. Once the person's own managed account works, remove it by hand. |
 | `no admins have been published here yet` | Run `sudo host-config nonint publish-admins` on the host. |

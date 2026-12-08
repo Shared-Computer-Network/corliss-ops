@@ -190,6 +190,16 @@ def admin_extra_keys(results, expected):
     return out
 
 
+def shared_keys_uncovered(shared_content, peruser_contents):
+    """The keys in a shared /etc/security/sudo_keys that are in no per-user
+    sudo_keys.d file: retiring the shared file would take their sudo away
+    (tasks/sudo_by_key.yml, node-config nonint drop-shared)."""
+    covered = set()
+    for content in peruser_contents or []:
+        covered.update(blob(k) for k in admin_keyfile(content)["keys"])
+    return [k for k in admin_keyfile(shared_content or "")["keys"] if blob(k) not in covered]
+
+
 class FilterModule(object):
     def filters(self):
         return {
@@ -201,4 +211,5 @@ class FilterModule(object):
             "admin_ssh_paths": admin_ssh_paths,
             "admin_unmanaged": admin_unmanaged,
             "admin_extra_keys": admin_extra_keys,
+            "shared_keys_uncovered": shared_keys_uncovered,
         }

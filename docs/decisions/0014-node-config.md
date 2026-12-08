@@ -91,8 +91,10 @@ control node from the usual bootstrap.
 
 ## Consequences
 
-- Production nodes stay hand-built until the roles are proven on Q02. They are
-  not registered, and nothing here touches them.
+- Production nodes stay hand-built until the roles are proven on Q02. Since
+  2026-12-08 some are registered for admin access only (orca and owl, ADR-0015):
+  only `--tags sudo_by_key,admin_accounts` and facts touch them, and a full
+  `inference.yml` must never run on them.
 - Known gaps, each to be closed by making it config: llama.cpp builds from
   HEAD instead of a recorded ref, the GGUF is staged by hand, Secure Boot is a
   firmware setting the driver roles can only check, and the NVIDIA stack takes

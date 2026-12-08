@@ -190,7 +190,7 @@ itself from this repo.
 
    ```bash
    host-config nonint init                 # keep a second root session open first
-   host-config nonint add jsayles < key.pub    # asks for the fingerprint, read back on a call;
+   host-config nonint add jsayles < key.pub    # shows the key's fingerprint;
                                            #   then publishes the admins to CT 100
    sudo host-config nonint test            # from the admin's own session: sudo by key, live
    ```

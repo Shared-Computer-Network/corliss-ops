@@ -2,7 +2,8 @@
 
 > Status: **Accepted** (2026-12-07). **Amended 2026-12-08**: admins get
 > accounts on the inference nodes too (decision 5), and decisions 9 to 11
-> were added. Supersedes part of ADR-0008 (the `host/` directory and its
+> were added. **Amended again 2026-12-08**: no fingerprint read-back at
+> `add` (decision 5), and a node's shared key file can be retired. Supersedes part of ADR-0008 (the `host/` directory and its
 > "never on PATH" rule; the host clone stays). Follows the shape of ADR-0010
 > (`scn-config`) and ADR-0014 (`node-config`).
 
@@ -61,8 +62,11 @@ The split between `bin/` and `host/` had also grown by reaction, not design:
    `import-github-user.sh` are deleted. The account has no password. Login is
    by SSH key, password SSH is off (`00-no-password.conf`), and sudo is
    approved by the same key, read from `/etc/security/sudo_keys.d/<user>`. A
-   key added is pasted, never fetched, and the operator types the last 8
-   characters of its fingerprint as the person reads them on a call.
+   key added is pasted, never fetched. host-config shows its fingerprint;
+   where the key came from is the operator's check. *(Until 2026-12-08 the
+   operator also typed the fingerprint's last 8 characters as the person read
+   them on a call. In practice the call didn't happen, so the check proved
+   nothing and was dropped.)*
 6. **No stored admin list.** The sudo group, `authorized_keys` and the sudo key
    files are the record, and the journal (`-t host-config`) is the audit
    trail. The only state host-config keeps is backups of the files it edits.
@@ -93,7 +97,7 @@ The split between `bin/` and `host/` had also grown by reaction, not design:
 10. **The admins reach the nodes by being published down.** `host-config
     nonint publish-admins [ctid]` writes one file, `/var/lib/corliss-ops/admins.list`
     in CT 100, from each sudo member's `sudo_keys.d/<user>`: root-owned, and
-    confirmed by fingerprint at `add`. `authorized_keys` is never the source,
+    written only by `add`. `authorized_keys` is never the source,
     because its owner can write it. It runs after every `add`, `remove`, `remove-key` and
     `init`, and on its own after CT 100 was down. Trust flows down only: the
     file goes in with `pct push`, and the host runs nothing in CT 100 and reads
@@ -165,7 +169,10 @@ The split between `bin/` and `host/` had also grown by reaction, not design:
   they could have planted another way in. The remedy is to rebuild the node
   from its config (ADR-0014).
 - **A shared key file still on a node** (a hand setup, like Q01) lets any key
-  in it approve sudo for any account until it is retired.
+  in it approve sudo for any account until it is retired with
+  `node-config nonint drop-shared <node>`. That refuses while any key in the
+  file is in no one's `sudo_keys.d` file, so retiring it takes no one's sudo;
+  the PAM line goes, then the file, backed up first.
 - The host is not in `zai-backup`. host-config's backups are on the host only,
   and are meant for rollback, not disaster recovery.
 
