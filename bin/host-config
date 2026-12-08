@@ -13,12 +13,15 @@
 #                                                  #   key, after a fingerprint check
 #                                                  #   read back on a call
 #   host-config nonint remove jsayles [--yes] [--force]
-#   host-config nonint list                        # each admin and their keys
+#   host-config nonint remove-key jsayles 1D2c8F3a [--yes]  # one retired key, by
+#                                                  #   its fingerprint or its tail;
+#                                                  #   never their last one
+#   host-config nonint list                       # each admin and their keys
 #   host-config nonint test [user]                 # sudo by key, live, through the
 #                                                  #   admin's forwarded agent
 #   host-config nonint publish-admins [ctid]       # give the admins' keys to CT 100,
 #                                                  #   for the inference nodes; add,
-#                                                  #   remove and init do it themselves
+#                                                  #   remove, remove-key and init do it
 #   host-config nonint prove-peruser [user] [--yes]  # show that per-user sudo key
 #                                                  #   files (sudo_keys.d/%u) work here
 #   host-config nonint drop-shared [user] [--yes]  # retire the shared sudo key file
@@ -131,6 +134,7 @@ usage: host-config
        host-config nonint init [--yes]
        host-config nonint add <user>          (public key on stdin)
        host-config nonint remove <user> [--yes] [--force]
+       host-config nonint remove-key <user> <fingerprint> [--yes]
        host-config nonint list
        host-config nonint test [user]
        host-config nonint publish-admins [ctid]
@@ -1049,6 +1053,116 @@ nonint_remove() {
   publish_or_warn
 }
 
+# --- Remove one key ---------------------------------------------------------------
+# A retired key out of an admin's login and sudo keys, wherever it is, keeping
+# the account and their other keys: the second half of changing a key. Never
+# their last key for login or for sudo: taking away access is remove.
+
+# user_key_fps <user> — "fingerprint blob", once per distinct key they hold.
+user_key_fps() {
+  local f line core
+  for f in "$(user_home "$1" 2>/dev/null)/.ssh/authorized_keys" "$KEYS_DIR/$1"; do
+    [ -f "$f" ] || continue
+    while IFS= read -r line || [ -n "$line" ]; do
+      # "type blob", without authorized_keys options in front.
+      core="$(awk -v types="$KEY_TYPES" \
+        '{ for (i = 1; i < NF; i++) if (index(types, " " $i " ")) { print $i " " $(i + 1); exit } }' <<<"$line")"
+      [ -n "$core" ] || continue
+      echo "$(line_fp "$core") ${core#* }"
+    done < "$f"
+  done | sort -u
+}
+
+nonint_remove_key() {
+  local user want problem home ak fp blob desc matches=() from=()
+  local in_login=0 in_sudo=0 in_shared=0
+  parse_flags "$@"
+  [ "${#ARGS[@]}" -eq 2 ] || usage
+  user="${ARGS[0]}" want="${ARGS[1]}"
+  problem="$(account_problem "$user")"
+  [ -z "$problem" ] || die "$problem"
+  id "$user" >/dev/null 2>&1 || die "there is no account $user"
+  need_init
+  load_key_types
+  # The whole fingerprint, or its tail: the last 8 characters are what add asks for.
+  [[ "$want" == SHA256:* ]] || [ "${#want}" -ge 8 ] \
+    || die "name the key by its fingerprint (SHA256:...) or at least its last 8 characters"
+  while read -r fp blob; do
+    if [ "$fp" = "$want" ] || { [[ "$want" != SHA256:* ]] && [[ "$fp" == *"$want" ]]; }; then
+      matches+=("$fp $blob")
+    fi
+  done < <(user_key_fps "$user")
+  if [ "${#matches[@]}" -ne 1 ]; then
+    if [ "${#matches[@]}" -eq 0 ]; then
+      echo "$TOOL: $user has no key matching $want. Their keys:" >&2
+    else
+      echo "$TOOL: more than one of $user's keys ends in $want; give more of the fingerprint:" >&2
+    fi
+    user_key_fps "$user" | awk '{ print "  " $1 }' >&2
+    exit 1
+  fi
+  read -r fp blob <<<"${matches[0]}"
+
+  home="$(user_home "$user")"
+  ak="$home/.ssh/authorized_keys"
+  [ ! -L "$home/.ssh" ] && [ ! -L "$ak" ] || die "$home/.ssh or its authorized_keys is a symlink; not writing through it"
+  if blob_in_file "$blob" "$ak"; then in_login=1; fi
+  if blob_in_file "$blob" "$KEYS_DIR/$user"; then in_sudo=1; fi
+  if shared_blobs_of "$user" | grep -qxF "$blob"; then in_shared=1; fi
+  if [ "$in_login" = 1 ] && [ -z "$(file_blobs "$ak" | grep -vxF "$blob")" ]; then
+    die "$fp is $user's only login key. Add the new key first, or take away their access: host-config nonint remove $user"
+  fi
+  if [ "$in_sudo" = 1 ] && [ -z "$(file_blobs "$KEYS_DIR/$user" | grep -vxF "$blob")" ]; then
+    die "$fp is $user's only sudo key. Add the new key first, or take away their access: host-config nonint remove $user"
+  fi
+  [ "$in_login" = 0 ] || from+=("login ($ak)")
+  [ "$in_sudo" = 0 ] || from+=("sudo ($KEYS_DIR/$user)")
+  [ "$in_shared" = 0 ] || from+=("the shared file $SHARED_KEYS")
+  desc="$({ fingerprints "$ak"; fingerprints "$KEYS_DIR/$user"; } | grep -F " $fp " | head -n 1)"
+
+  echo "Remove this key from $user:"
+  echo "  ${desc:-$fp}"
+  printf '  from %s\n' "${from[@]}"
+  echo "The account and their other keys stay."
+  echo
+  confirm "Remove it?" || die "nothing was changed"
+  lock
+  if [ "$in_login" = 1 ]; then
+    backup "$ak"
+    # Written as the user, as add does: root never writes through a path the
+    # user controls. A temp file beside it, then a rename.
+    runuser -u "$user" -- sh -c 'umask 077
+      t="$(mktemp "$2.XXXXXX")" || exit 1
+      awk -v b="$1" "$3" "$2" > "$t" && mv -f "$t" "$2" || { rm -f "$t"; exit 1; }' \
+      sh "$blob" "$ak" '{ for (i = 1; i <= NF; i++) if ($i == b) next } { print }' \
+      || die "could not rewrite $ak; nothing else was changed"
+    done_ "removed from $ak"
+  fi
+  if [ "$in_sudo" = 1 ]; then
+    keys_file_drop "$KEYS_DIR/$user" "$blob"
+    done_ "removed from $KEYS_DIR/$user"
+  fi
+  if [ "$in_shared" = 1 ]; then
+    keys_file_drop "$SHARED_KEYS" "$blob"
+    done_ "removed from $SHARED_KEYS"
+  fi
+
+  echo
+  echo "$user's keys now, as ssh-keygen reads them:"
+  echo "  login ($ak):"
+  fingerprints "$ak" | sed 's/^/    /'
+  echo "  sudo ($KEYS_DIR/$user):"
+  fingerprints "$KEYS_DIR/$user" | sed 's/^/    /'
+  if { fingerprints "$ak"; fingerprints "$KEYS_DIR/$user"; } | grep -qF " $fp "; then
+    die "ssh-keygen still finds $fp; check the files above"
+  fi
+  audit "removed key $fp from $user: $(IFS=';'; echo "${from[*]}")"
+  [ -z "$RUN_BACKUP" ] || echo "Backed up first: $RUN_BACKUP"
+  echo "A session already logged in with that key stays open until it ends."
+  echo
+  [ "$in_sudo" = 0 ] || publish_or_warn
+}
+
 # --- List -----------------------------------------------------------------------
 nonint_list() {
   local user home ak listed=() any=0
@@ -1494,6 +1608,7 @@ case "${1:-}" in
       init) nonint_init "$@" ;;
       add) nonint_add "$@" ;;
       remove) nonint_remove "$@" ;;
+      remove-key) nonint_remove_key "$@" ;;
       list) nonint_list "$@" ;;
       test) nonint_test "$@" ;;
       prove-peruser) nonint_prove_peruser "$@" ;;

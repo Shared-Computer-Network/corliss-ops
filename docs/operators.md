@@ -175,11 +175,19 @@ What this does **not** cover:
 
 ## Changing someone's key
 
-`host-config nonint add <user>` with the new key adds it alongside the old one,
-and every node gets it at the next `apply-admins`. host-config has no command
-to drop a single key yet. To retire the old one, remove the person and add them
-back with only the new key, from another admin's session. Their nodes then
-lose the old key at the next `apply-admins`, while their accounts stay.
+On each host, add the new key, then take out the old one:
+
+```bash
+sudo host-config nonint add <user>                  # the new key, as above
+sudo host-config nonint remove-key <user> <old fp>  # SHA256:… or its last 8 characters
+```
+
+`add` puts the new key in next to the old one. `remove-key` takes the old one
+out of their login and sudo keys, and keeps the account and their other keys.
+`host-config nonint list` shows each key's fingerprint. `remove-key` refuses to
+take someone's last key; to take away their access, use `remove`. A session
+already logged in with the old key stays open until it ends. Then run
+`node-config nonint apply-admins` in CT 100, so the nodes drop the old key too.
 
 ## Agent forwarding
 

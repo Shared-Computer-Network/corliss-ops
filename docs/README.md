@@ -576,9 +576,10 @@ and CT 100's are independent, so `git pull` on the host first. See
 | `host-config nonint init [--yes]` | Set up [admin access](#admin-access). Adopts what is already there; safe to rerun |
 | `host-config nonint add <user>` | An admin from a pasted public key (stdin), after the fingerprint is read back on a call |
 | `host-config nonint remove <user> [--yes] [--force]` | Their keys, sudo key file and account; the home is kept. Refuses your own account, and the last admin with a sudo key unless `--force` |
+| `host-config nonint remove-key <user> <fingerprint> [--yes]` | One key out of their login and sudo keys, named by its fingerprint or its last 8+ characters; the account and their other keys stay. Refuses their last key for login or sudo |
 | `host-config nonint list` | Each sudo account with its login and sudo key fingerprints |
 | `host-config nonint test [user]` | `ssh-add -l` through the admin's forwarded agent, then `sudo -k; sudo true` as them, live |
-| `host-config nonint publish-admins [ctid]` | Push each admin's sudo keys into CT 100 (`/var/lib/corliss-ops/admins.list`) for the inference nodes. `add`, `remove` and `init` do it themselves; this is for after CT 100 was down. See [On the inference nodes](#on-the-inference-nodes) |
+| `host-config nonint publish-admins [ctid]` | Push each admin's sudo keys into CT 100 (`/var/lib/corliss-ops/admins.list`) for the inference nodes. `add`, `remove`, `remove-key` and `init` do it themselves; this is for after CT 100 was down. See [On the inference nodes](#on-the-inference-nodes) |
 | `host-config nonint prove-peruser [user]` | Show that per-user sudo key files work on this host (below) |
 | `host-config nonint drop-shared [user]` | Retire the shared sudo key file |
 | `host-config nonint install-monitor-agent [ctid]` | Install or update the Beszel agent on the host (`ansible/files/install-monitor-agent.sh`). It reads the hub's address, the agent token and the pins from CT 100 (CTID 100 unless given) as data, and never runs anything CT 100 produces. See [`monitor_agent`](roles/monitor_agent.md#the-proxmox-host) |
@@ -648,7 +649,7 @@ reaches the host.
 
 1. **The host publishes.** `host-config` writes
    `/var/lib/corliss-ops/admins.list` into CT 100 with `pct push`, after every
-   `add`, `remove` and `init` (or `publish-admins`). The file is one
+   `add`, `remove`, `remove-key` and `init` (or `publish-admins`). The file is one
    `<user> <key>` line per sudo key, taken from `sudo_keys.d/<user>`, never
    from `authorized_keys`, and ends with `# end <count> <sha256>`. It is not a
    stored list: it is regenerated from the host's record each time, and
