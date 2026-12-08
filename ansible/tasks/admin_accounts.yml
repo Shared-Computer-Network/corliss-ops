@@ -87,11 +87,14 @@
       check_mode: false
       failed_when: aa_fps.rc != 0 or (aa_fps.stdout_lines | length) != (item.value | length)
 
+    # regex_search, not regex_replace with \1: in a conditional (the read-back's
+    # failed_when) ansible-core mangles the back-reference, and both sides must
+    # be parsed the same way.
     - name: Admin accounts | Note the fingerprints to expect
       ansible.builtin.set_fact:
         aa_expected: >-
           {{ aa_expected | combine({item.item.key: item.stdout_lines
-             | map('regex_replace', '^\S+ (\S+) .*$', '\1') | sort}) }}
+             | map('regex_search', 'SHA256:\S+') | sort}) }}
       loop: "{{ aa_fps.results }}"
       loop_control:
         label: "{{ item.item.key }}"
@@ -256,7 +259,7 @@
       changed_when: false
       failed_when: >-
         aa_readback.rc != 0
-        or (aa_readback.stdout_lines | map('regex_replace', '^\S+ (\S+) .*$', '\1') | sort)
+        or (aa_readback.stdout_lines | map('regex_search', 'SHA256:\S+') | sort)
            != aa_expected[item.key]
       when: not ansible_check_mode
 
