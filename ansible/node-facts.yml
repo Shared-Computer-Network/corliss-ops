@@ -180,7 +180,8 @@
           toolkit:
             path: "{{ nvidia_stack_def.toolkit.path | default(none) if gpu_vendor | default('') == 'nvidia' else none }}"
             release: >-
-              {{ (nvcc_version.stdout | default('') | regex_search('release ([0-9.]+)', '\\1') or [none]) | first
+              {{ (nvcc_version.stdout_lines | default([]) | select('search', 'release [0-9]')
+                  | map('regex_replace', '^.*release ([0-9.]+).*$', '\1') | list + [none]) | first
                  if nvcc_version.rc | default(1) == 0 else none }}
           serving: "{{ serving_units | default([]) }}"
           scripts: >-
