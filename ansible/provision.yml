@@ -57,7 +57,8 @@
 
     - name: Fail fast if a CTID is recorded under a name the blueprint dropped
       # A service renamed in inventory/hosts.yml keeps its CTID under the old
-      # name in local.yml until rename-service.yml moves it. Every blueprint
+      # name in local.yml until rename-service.yml moves it, and a retired one
+      # until retire-service.yml forgets it. Every blueprint
       # service has a default_ctid; a host with a ctid and none is that old
       # name. Without this, the new name reads as unassigned and the message
       # below sends the operator to scn-config, where assigning it a fresh
@@ -70,6 +71,8 @@
           {{ _stale_names | join(', ') }} has a CTID in inventory/local.yml but
           is no longer a service in the blueprint. If it was renamed, run:
           ansible-playbook rename-service.yml -e old=<old name> -e new=<new name>
+          If it was retired, run:
+          ansible-playbook retire-service.yml -e service=<old name>
       vars:
         _stale_names: >-
           {{ groups['service_containers']
