@@ -56,9 +56,8 @@ on the remaining service CTs:
   it doesn't, and nothing at the edge stops it any more.** Every call between
   two CTs resolves the other service **internally** (a `10.1.1.x` address, or
   the public name mapped to the proxy CT in `/etc/hosts` when the URL has to
-  stay public, as an OIDC issuer must); see
-  [`open-webui`](roles/open-webui.md#the-public-origin-is-resolved-internally)
-  for the pattern. The rule used to be enforced by accident: until 2026-10-06
+  stay public, as an OIDC issuer must). Open WebUI, since removed, was the
+  worked example. The rule used to be enforced by accident: until 2026-10-06
   the cluster sat behind Cloudflare, whose Browser Integrity Check refused
   `Python-urllib` with `error code: 1010` while letting `httpx`, `curl` and
   browsers through. That split a library ecosystem in half, so OIDC login
@@ -259,12 +258,12 @@ Lessons on the **`litellm` CT floor embedder** (the always-on CPU embedding mode
   a source build (which would drag the C++ toolchain onto the lean proxy CT).
 - **nomic embeddings need `search_document:` / `search_query:` prefixes, added by the
   client.** `nomic-embed-text-v1.5` degrades without them; LiteLLM passes input
-  through verbatim, so the *client* (a future OpenWebUI RAG pipeline) must prepend
+  through verbatim, so the *client* (any RAG pipeline) must prepend
   them. Noted so mediocre retrieval isn't re-debugged as a model fault. nomic's full
   8192 context also needs the unit's yarn rope flags (llama.cpp defaults to 2048).
 
-Lessons on **LiteLLM virtual-key management** (F1 fix — Open WebUI's key,
-`bin/zai-litellm-key`, and Corliss's provisioner key):
+Lessons on **LiteLLM virtual-key management** (`bin/zai-litellm-key` and
+Corliss's provisioner key):
 
 - **`/key/generate` returns a brand-new key on every call — there's no
   "generate if absent" on litellm's side.** Any Ansible task that mints a key
@@ -272,31 +271,24 @@ Lessons on **LiteLLM virtual-key management** (F1 fix — Open WebUI's key,
   idiom in `group_vars/all/main.yml`: check whether the secret file already
   exists on the control node first, and only call the API when it's absent.
   The [`litellm`](roles/litellm.md) role does this for
-  `openwebui_litellm_key`. `bin/zai-litellm-key create` deliberately does
+  `corliss_litellm_provisioner_key`. `bin/zai-litellm-key create` deliberately does
   **not** do this — an operator minting a named key expects a new key each
   time, so repeat calls mint distinct keys by design (see the script's header
   comment).
 - **A generated secret that requires a live API call, not a pure lookup, makes
-  the consuming role's *provisioning* fail if the producing role hasn't run
-  yet.** Every other generated secret in this repo (`litellm_master_key`,
-  `openwebui_secret_key`, …) is a `password`/`pipe` lookup — resolvable in any
-  play order, no network dependency. `openwebui_litellm_key` breaks that
-  pattern: it can only be produced by calling litellm's own `/key/generate`
-  endpoint, so [`open-webui`](roles/open-webui.md)'s play now hard-fails
-  (missing-file error) if litellm's play has never successfully minted it —
-  previously litellm being down only broke chat at *runtime*. A full
-  `provision.yml` run satisfies the order; there's no path to provisioning
-  open-webui before litellm has run at least once.
-- **That pattern now has a second instance, and it moved a play.**
-  `corliss_litellm_provisioner_key` is minted the same way, so
-  [`corliss`](roles/corliss.md) inherited the same hard dependency — and unlike
-  open-webui, corliss's play used to run *before* litellm's. It was moved below
-  it in [`provision.yml`](../ansible/provision.yml), which is safe because
-  litellm depends only on postgres. Worth knowing because the failure it
-  prevents is not loud on a rebuild of an existing cluster (the secrets file
-  survives in `/root/.zai-secrets`) but is total on a fresh one: an empty
+  the consuming role's provisioning depend on the producing role's play
+  order.** Every other generated secret in this repo (`litellm_master_key`,
+  `litellm_salt_key`, …) is a `password`/`pipe` lookup — resolvable in any
+  play order, no network dependency. `corliss_litellm_provisioner_key` can only
+  be produced by calling litellm's own API, so [`corliss`](roles/corliss.md)'s
+  play has to run after litellm's. It used to run before; it was moved below it
+  in [`provision.yml`](../ansible/provision.yml), which is safe because litellm
+  depends only on postgres. Worth knowing because the failure it prevents is
+  not loud on a rebuild of an existing cluster (the secrets file survives in
+  `/root/.zai-secrets`) but is total on a fresh one: an empty
   `LITELLM_PROVISIONER_KEY` renders fine, boots fine, and leaves `/api/`
-  permanently unable to issue a key.
+  permanently unable to issue a key. (Open WebUI's scoped key, since removed,
+  was the first instance.)
 - **Tiers are LiteLLM teams, and the team ids never leave the CT.** `/team/new`
   mints a fresh `team_id` every call with no generate-if-absent, so the role
   reads `/team/list` first and fills only the gaps — and Corliss resolves a
@@ -306,73 +298,15 @@ Lessons on **LiteLLM virtual-key management** (F1 fix — Open WebUI's key,
   pass; creation alone would silently leave the numbers in git describing
   whatever the first run happened to set.
 
-Lessons on **Open WebUI's `PersistentConfig` settings** (`ENABLE_LOGIN_FORM`,
-`ENABLE_SIGNUP`, and others):
-
-- **Env var changes silently stop applying after the first boot.** Open WebUI reads
-  `PersistentConfig`-wrapped settings from the environment only on its *very first*
-  start, then writes them to its own database and reads from **there** on every
-  restart after — a changed env value in `open-webui.env.j2` deploys cleanly
-  (`provision.yml` shows no error) but has zero effect. This bit deploying corliss
-  as the sole login provider: `ENABLE_LOGIN_FORM=false` was set correctly from the
-  start, but open-webui had already booted once (with the setting unset, i.e. true)
-  before that env line existed, so the local email/password form kept showing.
-  Fix: `ENABLE_PERSISTENT_CONFIG=false` makes Open WebUI always trust the
-  environment over its DB-cached copy — the correct default for this repo anyway,
-  since config is meant to live in git, not a mutable runtime database. See
-  [`open-webui`](roles/open-webui.md#oidc-login-corliss-is-the-only-way-in).
-- **No native way to skip the login page when OAuth is the only option.** Visiting
-  `owui.{{ cluster_domain }}` always lands on `/auth` first, showing a "Continue
-  with ZAI" button rather than redirecting straight into the OIDC flow
-  ([open-webui/open-webui#24325](https://github.com/open-webui/open-webui/issues/24325)
-  is the open feature request). Closed at the edge instead: the [`proxy`](roles/proxy.md)
-  role's `caddy_proxy_hosts` supports a per-route `redirects` list, used here to
-  302 `/auth*` straight to `/oauth/oidc/login`.
-- **A blind `/auth*` redirect breaks its own OIDC login and manifests as an
-  infinite redirect loop that looks like an OIDC failure but isn't.**
-  open-webui's OIDC callback always finishes a successful login by
-  redirecting the browser *back* to `/auth` (its frontend reads the just-set
-  `token` session cookie there and completes login client-side) — an edge
-  redirect on `/auth*` with no exception also catches that completion
-  request and bounces it into another OIDC round-trip, forever. The browser
-  loops entirely on `owui.{{ cluster_domain }}/auth`, never visibly reaching
-  corliss again, while `journalctl -u open-webui` shows a *successful*
-  token exchange on every single cycle — easy to chase as an OIDC config bug
-  when the login is actually succeeding every time and the edge redirect is
-  what's discarding it. Fix: the `redirects` entry's `skip_if_cookie: token`
-  field only fires the redirect when open-webui's session cookie is absent;
-  a request already carrying it falls through to the real app. See
-  [`proxy`](roles/proxy.md#notes).
-- **With `REDIS_URL` set, an unreachable Redis takes chat down and silently
-  turns revocation off. Members stay signed in, so it doesn't look like an
-  auth outage.** Established by reading open-webui's source *before* building the
-  [`redis`](roles/redis.md) role (0.11.0), and re-read at 0.12.3, on the theory
-  that this is exactly the kind of thing that should not be discovered during an
-  outage. `get_current_user` calls `is_valid_token(data, request.app.state.redis)`
-  on every request. Since 0.11.4 a `RedisError` there is logged ("Revocation
-  check failed; accepting token") and the token is **accepted**, so a revoked
-  member keeps their session until Redis returns or the 4h JWT runs out. (At
-  0.11.0 the same error deleted the `token` cookie and 500'd in a login loop.)
-  Sending a message still fails, because every reply is registered as a Redis
-  task by an unwrapped write. There is no fallback path either —
-  `get_redis_client` returns `None` only when `REDIS_URL` is *unset*, and
-  `redis.asyncio.from_url` connects lazily, so "unreachable at boot" is
-  indistinguishable from configured. Two mitigations, both deliberate:
-  `REDIS_SOCKET_CONNECT_TIMEOUT`/`REDIS_SOCKET_TIMEOUT` are set explicitly
-  (unset upstream = no timeout = ~130 s hang per request against a dead CT), and
-  `ENABLE_STAR_SESSIONS_MIDDLEWARE` is left off — it defaults off
-  *independently* of `REDIS_URL`, which is what keeps the OAuth handshake's own
-  state in a signed cookie and Redis off the **login** path. Never set it.
-
 Lessons on **uv-provisioned Python services** ([`corliss`](roles/corliss.md),
-[`open-webui`](roles/open-webui.md)) — both need a Python that Debian 13 doesn't
+and Open WebUI before its removal) — each needs a Python that Debian 13 doesn't
 ship, so uv fetches a managed CPython:
 
 - **Point `UV_PYTHON_INSTALL_DIR` under the role's `/opt` home, or the daemon
   can't exec its own interpreter.** uv's default is
   `/root/.local/share/uv/python` — which the units' `ProtectHome=true` hides,
-  and which the roles' recursive chown never reaches. Provisioning goes green
-  and the unit then fails to start. Both roles place it under the service home
+  and which the role's recursive chown never reaches. Provisioning goes green
+  and the unit then fails to start. The role places it under the service home
   and follow the install with a `sys._base_executable` check that fails the play
   if it ever lands elsewhere.
 - **`uv sync` says "Checked", `uv pip install` says "Audited".** The two have
@@ -386,7 +320,7 @@ ship, so uv fetches a managed CPython:
   while still exiting 0.
 - **`--check` skips plain `command` probes, so anything keyed on their output
   misfires.** A `command` task without `creates`/`removes` does not run in check
-  mode, and its registered stdout comes back empty. corliss and open-webui gate
+  mode, and its registered stdout comes back empty. corliss gates
   the uv install on `uv --version`, so every check run simulated a download
   (nothing fetched) and then failed at extract with `Source
   '/tmp/uv-<version>.tar.gz' does not exist`, on CTs whose uv was already

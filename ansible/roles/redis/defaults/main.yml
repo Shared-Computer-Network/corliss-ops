@@ -4,17 +4,19 @@
 # no third-party apt key (Debian 13 ships a current Redis, same reasoning as the
 # postgres role taking PG 17 from the distro rather than PGDG).
 #
-# WHAT IT IS FOR, precisely, because "we added a cache" would be the wrong story:
-# open-webui mints its own session JWT after the OIDC exchange and authenticates
-# from it thereafter, so corliss is not consulted again until it expires. When
-# corliss POSTs a logout_token — on sign-out, and on revocation — open-webui can
-# only *revoke an already-issued JWT* if it has somewhere to write "every token
-# for this user issued before now is dead". That is this. Without it open-webui
-# can drop stored OAuth sessions and nothing more, which does not end the
-# session that matters. See docs/roles/redis.md.
+# STATUS: no consumer. It was built for Open WebUI, which has been removed;
+# today only Corliss's /systems/ health probe reaches it. Kept pending a separate
+# decision on whether to retire it (docs/roles/redis.md). The settings below are
+# still the right ones for the job it was built for:
 #
-# It holds a few kilobytes of TTL'd revocation markers. It is not a cache in
-# front of anything, and nothing else consumes it today.
+# WHAT IT IS FOR, precisely, because "we added a cache" would be the wrong story:
+# a relying party that mints its own session JWT after the OIDC exchange
+# authenticates from it thereafter, so corliss is not consulted again until it
+# expires. When corliss POSTs a logout_token — on sign-out, and on revocation —
+# that RP can only *revoke an already-issued JWT* if it has somewhere to write
+# "every token for this user issued before now is dead". That is this.
+#
+# It is not a cache in front of anything.
 
 # Listen socket. The WILDCARD, deliberately — see the comment in
 # templates/redis.conf.j2 for the cold-boot race that naming the CT's internal
@@ -32,11 +34,8 @@ redis_service: redis-server
 redis_config_file: /etc/redis/redis.conf
 
 # Memory ceiling. Generous by two orders of magnitude for what actually lives
-# here: a revocation marker per revoked member (each expiring in 30 days), plus
-# open-webui's registry of in-flight chat replies and their streamed text,
-# which it deletes when each reply finishes. So the ceiling is a guard against a
-# runaway, not a capacity plan. Under noeviction a full Redis fails those chat
-# writes too, not only revocations.
+# here: a revocation marker per revoked member (each expiring in 30 days). So
+# the ceiling is a guard against a runaway, not a capacity plan.
 redis_maxmemory: 64mb
 
 # **noeviction, NOT an LRU or TTL policy.** This is the one config line here
@@ -44,7 +43,7 @@ redis_maxmemory: 64mb
 # keys under memory pressure, and the keys in here are revocations — so
 # `volatile-ttl` or `allkeys-lru` would mean a full Redis quietly restores a
 # revoked member's chat access, with nothing anywhere reporting it. noeviction
-# makes the write fail instead: open-webui returns an error on the logout POST,
+# makes the write fail instead: the RP returns an error on the logout POST,
 # corliss logs a delivery failure, and the problem is visible. Fail-visible over
 # fail-open, the same posture that made the two production membership defects
 # ten-minute fixes.
@@ -53,5 +52,5 @@ redis_maxmemory_policy: noeviction
 # Auth. Generated once on the control node and persisted under /root/.zai-secrets
 # like every other auto-generated secret (see group_vars/all/main.yml), so no
 # manual step and a stable value across rebuilds. Hex, which keeps it free of
-# any character that would need percent-encoding inside open-webui's REDIS_URL.
+# any character that would need percent-encoding inside a client's REDIS_URL.
 redis_password: "{{ redis_auth_password }}"

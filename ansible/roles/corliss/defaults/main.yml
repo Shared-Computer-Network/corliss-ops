@@ -1,7 +1,7 @@
 ---
 # corliss — the cluster's ATProto→OIDC login bridge (Django). Internal-only on
 # vmbr1; reached from the LAN only through the Caddy edge, fronted like
-# litellm/open-webui/happyview.
+# litellm/happyview.
 #
 # The app lives in its own repo (Shared-Computer-Network/corliss-web) and is cloned onto
 # the CT at a pinned ref, like every other role installs a pinned release —
@@ -398,6 +398,13 @@ corliss_repo_url: https://github.com/Shared-Computer-Network/corliss-web.git
 #
 # Release notes, newest first, for what each one needs from this role.
 #
+# v1.16.0 removes Open WebUI: the nav entry, the home page block and its
+# /systems/ row, and stops reading OPENWEBUI_URL. This role had already stopped
+# rendering OPENWEBUI_URL, OIDC_CLIENT_ID/SECRET/REDIRECT_URIS and
+# OIDC_BACKCHANNEL_LOGOUT_URI with the open-webui role's removal; every pin
+# reads them as blank, which hides the link and refuses the `open-webui`
+# client. No new env keys, no migration.
+#
 # v1.4.3 makes the open lock on /manage/ a button that locks: it discards the
 # stored service-account session so Authenticate can run again, which resolves
 # the DID afresh. Needed when the service account moves PDS, since the stored
@@ -414,7 +421,7 @@ corliss_version: latest
 
 # Port gunicorn binds. 8000 matches the app's own local-dev convention
 # (PUBLIC_BASE_URL=http://localhost:8000 in .env.example). Bind 0.0.0.0 (not
-# loopback) — same posture as litellm/open-webui — the Caddy edge reaches this
+# loopback) — same posture as litellm — the Caddy edge reaches this
 # CT over vmbr1, and the security boundary is the network, not the bind address.
 corliss_port: 8000
 corliss_host: "0.0.0.0"
@@ -430,7 +437,7 @@ corliss_group: corliss
 # default src/.venv because the tasks set UV_PROJECT_ENVIRONMENT to this path.
 #
 # The uv-managed CPython is deliberately placed UNDER corliss_home (not uv's
-# default ~/.local/share/uv/python), same as open-webui, so that: (a) the
+# default ~/.local/share/uv/python), so that: (a) the
 # recursive chown at the end of the role owns it, and (b) ProtectHome=true in
 # the unit — which hides /root — never hides the interpreter the daemon execs.
 corliss_home: /opt/corliss
@@ -441,8 +448,7 @@ corliss_python_install_dir: "{{ corliss_home }}/python"
 # uv — provisions the venv from the checkout's pyproject.toml + uv.lock, and
 # fetches the managed CPython to build it against. Installed reproducibly from
 # a pinned, checksummed release tarball (NOT `curl | sh` of a moving
-# installer), same idiom as the open-webui role. Like open-webui, corliss DOES
-# need uv's managed-CPython fetch: the app requires Python 3.15 (pinned in its
+# installer). Corliss needs uv's managed-CPython fetch: the app requires Python 3.15 (pinned in its
 # committed .python-version) and Debian 13 ships 3.13.
 #
 # There is deliberately no corliss_python_version var here: the app's
@@ -461,8 +467,7 @@ corliss_uv_bin: "{{ corliss_uv_install_dir }}/uv"
 # Per-request HTTP timeout (seconds) for uv's downloads. uv defaults to 30s,
 # which the managed-CPython tarball (tens of MB, fetched on a cold CT) can blow
 # past on the host's NAT'd link. Corliss's own dependency set is small — no
-# torch-sized wheel like open-webui's — so this is a modest lift, not
-# open-webui's 900. uv caches under /root/.cache/uv, so a re-run after a
+# torch-sized wheel — so this is a modest lift. uv caches under /root/.cache/uv, so a re-run after a
 # partial download resumes rather than refetching.
 corliss_uv_http_timeout: 180
 
@@ -481,7 +486,7 @@ corliss_atproto_ec_previous_key_path: "{{ corliss_keys_dir }}/atproto_ec.previou
 corliss_oidc_rsa_previous_key_path: "{{ corliss_keys_dir }}/oidc_rsa.previous.pem"
 
 # Postgres role + database this role provisions on the postgres CT (same
-# delegated idiom as litellm/open-webui/happyview). Password is the
+# delegated idiom as litellm/happyview). Password is the
 # auto-generated corliss_db_password from group_vars/all/main.yml.
 corliss_db_name: corliss
 corliss_db_user: corliss
@@ -513,15 +518,7 @@ corliss_allowed_hosts:
   # corliss_database_url).
   - "{{ hostvars['corliss'].ansible_host }}"
 
-# The one OIDC relying party today: Open WebUI. client_id is a LOCAL default
-# here (not reached into the open-webui role's vars) — mirror it in
-# open-webui's own defaults (openwebui_oidc_client_id) and keep both in sync,
-# same convention as openwebui_litellm_port/litellm_port.
-corliss_oidc_client_id: open-webui
-corliss_oidc_redirect_uris:
-  - "https://owui.{{ cluster_domain }}/oauth/oidc/callback"
-
-# The second relying party: the Beszel hub, which only roster admins may sign in
+# The cluster's confidential OIDC relying party: the Beszel hub, which only roster admins may sign in
 # to (Corliss v1.6.0, zai-ops#3 step 4). The id is a local default that the
 # beszel role's provider must match; the secret is in group_vars because both
 # roles read it. The redirect is the hub's own root, with the slash: the beszel
@@ -532,19 +529,6 @@ corliss_beszel_oidc_client_id: beszel
 corliss_beszel_oidc_redirect_uris:
   - "https://{{ beszel_host }}/"
 
-# Open WebUI's back-channel logout endpoint — where corliss POSTs a logout_token
-# on sign-out and on revocation. INTERNAL (derived from open-webui's CTID via
-# hostvars), unlike the redirect URI above: that one is a URL a member's browser
-# follows, this one is a call between two CTs on the same bridge. Same
-# distinction, and the same reasoning, as corliss_membership_registry_url below.
-#
-# The port is a LOCAL default rather than a reach into the open-webui role's
-# vars (a role default isn't a reliable host fact from this play) — keep it in
-# sync with openwebui_port, same convention as corliss_oidc_client_id mirroring
-# openwebui_oidc_client_id.
-corliss_openwebui_port: 8080
-corliss_oidc_backchannel_logout_uri: "http://{{ hostvars['open-webui'].ansible_host }}:{{ corliss_openwebui_port }}/oauth/backchannel-logout"
-
 # The other cluster surfaces corliss links out to. All three derive from
 # cluster_domain exactly like corliss_url above — just different subdomains, so
 # a domain change (`scn-config`, Cluster Settings) moves every link at once and none of them can drift. Each
@@ -554,7 +538,6 @@ corliss_oidc_backchannel_logout_uri: "http://{{ hostvars['open-webui'].ansible_h
 #
 # Blank hides the corresponding link/block in the app, which is why they're
 # derived rather than required: nothing here fails when a surface is absent.
-corliss_openwebui_url: "https://owui.{{ cluster_domain }}"  # Tools menu "Open WebUI" entry
 corliss_api_url: "https://api.{{ cluster_domain }}"       # base URL shown on /api/
 corliss_happyview_url: "https://view.{{ cluster_domain }}"  # Manage menu, admins only
 # The nav's "Chat" entry (CHAT_URL, corliss v1.4.2+), members only. Guarded on
@@ -596,7 +579,6 @@ corliss_beszel_url: "https://{{ beszel_host }}"
 #   DNS and the LAN. The edge used to enforce this (Cloudflare refused
 #   server-side Python, which shipped back-channel logout built and inert);
 #   nothing does now, so the mistake is easier to make and no more correct.
-#   See docs/roles/open-webui.md, "the public origin is resolved internally".
 # - The provisioner key has no business crossing an edge to reach a neighbour.
 #
 # Unlike the registry there is no _host companion: LiteLLM does not route by
@@ -604,7 +586,8 @@ corliss_beszel_url: "https://{{ beszel_host }}"
 # HTTP 421 problem does not exist here).
 #
 # The port is a LOCAL default rather than a reach into the litellm role's vars —
-# same convention as corliss_openwebui_port above. Keep in sync with litellm_port.
+# a role default isn't a reliable host fact from another play. Keep in sync
+# with litellm_port.
 corliss_litellm_port: 4000
 corliss_litellm_url: "http://{{ hostvars['litellm'].ansible_host }}:{{ corliss_litellm_port }}"
 
@@ -640,14 +623,14 @@ corliss_litellm_provisioner_key: "{{ lookup('ansible.builtin.file', _zai_secrets
 # internet-reachable endpoint.
 #
 # Derived from the inventory, not hardcoded — same idiom as this role's own
-# `corliss_database_url` (`hostvars['postgres']`) and open-webui's
-# `openwebui_openai_base_url` (`hostvars['litellm']`), so the CTID assignment
-# stays the single source. Deliberately unguarded, like both of those: a
+# `corliss_database_url` (`hostvars['postgres']`) and `corliss_litellm_url`
+# (`hostvars['litellm']`), so the CTID assignment stays the single source.
+# Deliberately unguarded, like both of those: a
 # happyview with no CTID assigned fails the play loudly rather than rendering a
 # blank URL that would look like a working config.
 #
 # The port is a LOCAL default rather than a reach into happyview's role defaults,
-# for the reason open-webui records: a role default isn't a reliable host fact
+# because a role default isn't a reliable host fact
 # from another play. It must match the `view.<domain>` entry in
 # `caddy_proxy_hosts`.
 #
@@ -707,7 +690,7 @@ registry_client_key: ""
 # READ-ONLY LIVENESS ENDPOINTS, all of them. None carries a credential and none
 # can change anything, which is what makes handing this list to a page safe.
 #
-# Only four services need an entry. HappyView, LiteLLM and Open WebUI are already
+# Only four services need an entry. HappyView and LiteLLM are already
 # reached by address elsewhere in this file, and Corliss's probes reuse those
 # settings — a second address for a host we already know is a second thing to get
 # wrong, and they would drift.
@@ -726,9 +709,8 @@ registry_client_key: ""
 # the row no longer says so; read a green dot there with that in mind.
 #
 # The port is a LOCAL default rather than a reach into the scn_notes role's
-# vars — same convention as corliss_litellm_port above, for the reason
-# open-webui records: a role default isn't a reliable host fact from another
-# play. Keep in sync with scn_notes_port.
+# vars — same convention as corliss_litellm_port above: a role default isn't
+# a reliable host fact from another play. Keep in sync with scn_notes_port.
 corliss_scn_notes_port: 7030
 corliss_scn_notes_url: "http://{{ hostvars['scn-notes'].ansible_host }}:{{ corliss_scn_notes_port }}"
 

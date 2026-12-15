@@ -134,12 +134,11 @@ http://{{ h.domain }} {
 {% for r in h.redirects %}
     handle {{ r.from }} {
 {% if r.skip_if_cookie is defined %}
-        # open-webui's own OIDC callback always finishes by redirecting the
-        # browser back to this exact path (its frontend reads the just-set
-        # session cookie there and completes login client-side) — a blind
-        # redirect here catches that completion request too and bounces it
-        # into a fresh OIDC round-trip forever (confirmed: the app-side log
-        # shows a successful token exchange on every cycle, never landing).
+        # An app whose own OAuth callback finishes by redirecting the browser
+        # back to this exact path (Open WebUI did, reading the just-set
+        # session cookie there) needs this: a blind redirect catches that
+        # completion request too and bounces it into a fresh OAuth round-trip
+        # forever, with a successful token exchange logged on every cycle.
         # No dedicated Caddy `cookie` matcher exists, so check the raw Cookie
         # header via regex, anchored on a header boundary so it can't false-
         # match a differently-named cookie that merely contains this substring.

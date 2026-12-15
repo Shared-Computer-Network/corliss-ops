@@ -122,7 +122,7 @@ ansible-playbook provision.yml --limit proxy    # or provision one by hand
   one public hostname should point at a given proxy at a time (controlled in
   DNS).
 - **Every other CT** (postgres, redis, happyview, litellm, scn-notes, pds,
-  corliss, open-webui, scn-chat, beszel) lives only on the internal network and is
+  corliss, scn-chat, beszel) lives only on the internal network and is
   reached through the proxy. [`scn-notes`](roles/scn_notes.md) serves SCN Notes at
   `notes.<domain>` (MCP at `/mcp`, the plugin at `/v1/`) and, until they
   retire, at `sync.<domain>` and `mcp.<domain>`; `/internal/` is left
@@ -167,7 +167,7 @@ and the gaps leave room to grow a tier without renumbering:
 | ----------- | ------------ | ------------------------------------------ |
 | `100`–`109` | Core infra   | control (100), object-store (101), postgres (102), [`redis`](roles/redis.md) (103) |
 | `110`–`119` | Platform     | proxy/edge (110), registry (111, the [`happyview`](roles/happyview.md) role), gateway (112), sync relay (113, the [`scn_notes`](roles/scn_notes.md) role), PDS (114, the [`pds`](roles/pds.md) role) |
-| `120`–`129` | Applications | [`corliss`](roles/corliss.md) (120), open-webui (121), [`scn-chat`](roles/scn_chat.md) (122), [`beszel`](roles/beszel.md) (123), … other user-facing apps |
+| `120`–`129` | Applications | [`corliss`](roles/corliss.md) (120), [`scn-chat`](roles/scn_chat.md) (122), [`beszel`](roles/beszel.md) (123), … other user-facing apps |
 
 What separates the last two tiers is **who talks to it**: platform CTs are
 consumed by other services, application CTs are consumed by members. `corliss`
@@ -735,7 +735,6 @@ timer is a follow-up (see the Admin Access spec).
 | [`redis`](roles/redis.md)                  | `redis`    | Redis (Debian-native) — the revocation store that lets Open WebUI invalidate an already-issued session JWT, so a corliss back-channel logout actually ends a chat session. **Once wired, an outage takes chat down and quietly turns revocation off** |
 | [`corliss`](roles/corliss.md)            | `corliss` | ATProto→OIDC login bridge (Django, venv) — Postgres-backed, cloned from [Shared-Computer-Network/corliss-web](https://github.com/Shared-Computer-Network/corliss-web) at a release tag (`latest` by default), fronted by Caddy at the **apex** domain; the sole identity provider for Open WebUI. Also serves the cluster console at `/manage/` — the cluster's only admin write surface since the `manage_console` SPA was deleted — reconciles its membership cache from the registry, and is where a non-member applies to join, the application written to the applicant's own PDS, never to the registry |
 | [`litellm`](roles/litellm.md)              | `litellm`  | LiteLLM proxy (venv) — OpenAI-compatible gateway, Postgres-backed; + an always-on CPU floor embedder (`nomic-embed-text`) |
-| [`open-webui`](roles/open-webui.md)        | `open-webui` | OpenWebUI chat UI (uv-managed Python 3.12 venv) — Postgres-backed, fronted by Caddy, talks to litellm for chat + RAG embeddings |
 | [`happyview`](roles/happyview.md)          | `happyview` | HappyView AT Protocol AppView platform (Rust binary, built from source) — Postgres-backed, fronted by Caddy |
 | [`scn_notes`](roles/scn_notes.md) | `scn-notes` | The SCN Notes service, `scn-notes` (Rust binary, built from source) — the server end of the automerge-repo WebSocket protocol behind shared notes, and its MCP service, Postgres-backed. Verifies Corliss-issued access tokens. Routed at `notes.<domain>` from `0.7.0`, and at `sync.<domain>` and `mcp.<domain>` until they retire. See [ADR-0007](decisions/0007-sync-relay-and-space-membership.md) |
 | [`pds`](roles/pds.md)                      | `pds`      | In-house AT Protocol PDS (atproto-pds, Rust binary, built from source at a pinned revision): hosts the cluster's atproto accounts. SQLite on disk, no Postgres. Fronted by Caddy at `pds.<domain>` |
@@ -784,14 +783,10 @@ decision record.
   follows the same auto-generated, `/root/.zai-secrets`-persisted pattern —
   it's **DR-critical**: the only way into corliss's `/admin/` if ATProto/OIDC
   login is ever broken. See [`roles/corliss.md`](roles/corliss.md#secrets).
-- Open WebUI's scoped LiteLLM key (`openwebui_litellm_key`, the F1 fix) is
-  persisted the same way, at `/root/.zai-secrets/openwebui_litellm_key` — but
-  unlike every secret above, it isn't a `password`/`pipe` lookup: it can only
-  be produced by calling litellm's live `/key/generate` API, so it's minted
-  by an Ansible task, not a Jinja lookup. See
-  [`roles/litellm.md`](roles/litellm.md#four-key-management-paths-kept-deliberately-separate).
 - Corliss's LiteLLM provisioner key (`corliss_litellm_provisioner_key`) is
-  minted by an Ansible task the same way, at
+  persisted the same way, but unlike every secret above it isn't a
+  `password`/`pipe` lookup: it can only be produced by calling litellm's live
+  API, so it's minted by an Ansible task, at
   `/root/.zai-secrets/corliss_litellm_provisioner_key`, and is the one place in
   the cluster outside CT 100 that holds an **admin-scoped** LiteLLM credential —
   Corliss mints and deletes members' API keys on their behalf, which `/key/*`

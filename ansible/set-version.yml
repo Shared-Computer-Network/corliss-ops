@@ -51,7 +51,6 @@
       - happyview
       - pds
       - corliss
-      - open-webui
       - scn-chat
       - beszel
     # What each non-settable service is pinned to, for show: the role whose
@@ -70,7 +69,6 @@
       litellm: { role: litellm, var: litellm_version }
       happyview: { role: happyview, var: happyview_version }
       pds: { role: pds, var: pds_version }
-      open-webui: { role: open-webui, var: openwebui_version }
       beszel: { var: beszel_version }
     tag_regex: '^v[0-9]+\.[0-9]+\.[0-9]+$'
   tasks:

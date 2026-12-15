@@ -33,7 +33,6 @@ flowchart TB
 
         subgraph app["Applications 120–129 — surfaces members land on"]
             corliss["corliss · 120<br/>ATProto sign-in, membership, OIDC provider<br/>:8000"]
-            owui["open-webui · 121<br/>chat UI<br/>:8080"]
             scnchat["scn-chat · 122<br/>AI assistant, chats on the member's PDS<br/>:3000"]
             beszel["beszel · 123<br/>monitoring hub, SQLite<br/>:8090"]
         end
@@ -50,7 +49,7 @@ flowchart TB
             control["control · 100<br/>Ansible, vault, SSH key · 10.1.1.100<br/>builds every other CT — see the provision flow"]
             objstore["object-store · 101 · Garage<br/>S3 restic backend"]
             postgres["postgres · 102<br/>PG 17"]
-            redis["redis · 103<br/>revocation markers"]
+            redis["redis · 103<br/>no consumer today"]
         end
     end
 
@@ -63,7 +62,6 @@ flowchart TB
     cf -->|"vmbr0 / LAN"| proxy
 
     proxy -->|"apex → :8000"| corliss
-    proxy -->|"owui. → :8080"| owui
     proxy -->|"chat. → :3000"| scnchat
     proxy -->|"api. → :4000"| litellm
     proxy -->|"view. → :3000"| happyview
@@ -72,18 +70,15 @@ flowchart TB
     proxy -->|"monitor. → :8090"| beszel
     control -.->|"every CT's agent dials :8090 over vmbr1"| beszel
 
-    corliss -->|"OIDC id_token"| owui
+    corliss -->|"OIDC id_token, admins only"| beszel
     corliss -->|"membership reconcile"| happyview
     corliss -->|"mints member keys"| litellm
     corliss -->|"lists and creates vaults, /internal/"| relay
-    owui -->|"chat + embeddings"| litellm
-    owui -->|"revoked_at markers"| redis
     scnchat -->|"admin models, shared key"| litellm
     litellm -->|"GPU inference"| salmon
     litellm -->|"GPU inference"| orca
 
     corliss --> postgres
-    owui --> postgres
     happyview --> postgres
     litellm --> postgres
     relay --> postgres
@@ -96,7 +91,7 @@ flowchart TB
     classDef outside fill:#f4f0f7,stroke:#6f5a8a,color:#123
     class control,objstore,postgres,redis tierCore
     class proxy,happyview,litellm,relay,pds tierPlat
-    class corliss,owui,scnchat tierApp
+    class corliss,scnchat,beszel tierApp
     class salmon,orca,members,cf outside
 ```
 
@@ -169,17 +164,16 @@ flowchart LR
         p1["object-store<br/>restic backend, so it comes up first"]
         p2["proxy<br/>acme TLS unless Set TLS recorded none"]
         p3["postgres<br/>every app below creates its own role + DB here"]
-        p4["redis<br/>before open-webui builds its REDIS_URL"]
-        p5["litellm<br/>mints the keys corliss and open-webui read"]
+        p4["redis"]
+        p5["litellm<br/>mints the key corliss reads"]
         p6["corliss"]
-        p7["open-webui"]
         p8["scn-chat"]
         p9["happyview"]
         p10["scn-notes<br/>~15–30 min, cargo build on a cold CT"]
         p11["pds<br/>cargo build too"]
         p12["beszel<br/>writes the agent token"]
         p13["monitor-agent.yml · scn-config Monitoring Agents<br/>every CT's agent, now that the hub is up"]
-        p1 --> p2 --> p3 --> p4 --> p5 --> p6 --> p7 --> p8 --> p9 --> p10 --> p11 --> p12 --> p13
+        p1 --> p2 --> p3 --> p4 --> p5 --> p6 --> p8 --> p9 --> p10 --> p11 --> p12 --> p13
     end
 
     subgraph phase5["5 · steady state"]
@@ -205,9 +199,8 @@ assignment](README.md#service-ctid-assignment).
 | Must come first | Because |
 | --------------- | ------- |
 | `object-store` | it is the restic backend `backup.yml` writes to, and it creates the bucket and key every service play's [manifest](roles/manifest.md) write needs, so `provision.yml` runs it first |
-| `postgres` | `happyview`, `litellm`, `scn-notes`, `corliss` and `open-webui` each create their own role + database on it |
-| `redis` | `open-webui` builds its `REDIS_URL` from that CT's address |
-| `litellm` | `corliss` and `open-webui` read keys only its play can mint (see [Known gotchas](gotchas.md)) |
+| `postgres` | `happyview`, `litellm`, `scn-notes` and `corliss` each create their own role + database on it |
+| `litellm` | `corliss` reads a key only its play can mint (see [Known gotchas](gotchas.md)) |
 | `beszel` | every CT's [agent](roles/monitor_agent.md) enrolls with the token its play writes. A CT provisioned before it skips its agent, and `monitor-agent.yml` installs it afterwards |
 
 `corliss` additionally needs `scn-notes`, `redis`, `object-store` and `proxy`
@@ -231,7 +224,7 @@ sequenceDiagram
     participant CO as corliss · apex
     participant PDS as Member's ATProto PDS
     participant HV as happyview · registry
-    participant OW as open-webui
+    participant BZ as beszel hub
     participant LL as litellm
     participant GPU as llama-server · salmon/orca
 
@@ -256,62 +249,34 @@ sequenceDiagram
     CO->>CO: cache standing and tier
     end
 
-    M->>C: GET https://owui.apex/
-    C->>C: /auth* → /oauth/oidc/login<br/>skipped when the token cookie is present
-    C->>OW: reverse_proxy 10.1.1.121:8080
-
     rect rgb(251, 242, 232)
-    Note over OW,CO: OIDC — the membership gate
-    OW->>CO: GET /.well-known/openid-configuration
-    OW->>CO: GET /oidc/authorize
-    CO->>CO: membership gate, re-checked every exchange
-    alt not a member
-        CO-->>M: refused, sent to /membership/apply
-    else member
-        CO-->>OW: authorization code
-        OW->>CO: POST /oidc/token
-        CO-->>OW: id_token RS256, name + handle claims
-        OW->>OW: mint own session JWT, keyed on handle
+    Note over M,BZ: OIDC — the membership gate, here into the Beszel hub (admins only)
+    M->>C: GET https://monitor.apex/
+    C->>BZ: reverse_proxy 10.1.1.123:8090
+    BZ->>CO: GET /.well-known/openid-configuration
+    M->>CO: GET /oidc/authorize
+    CO->>CO: membership gate, re-checked every exchange<br/>Beszel's client also requires a roster admin
+    alt not a member, or not an admin
+        CO-->>M: refused
+    else admitted
+        CO-->>M: authorization code, back to the hub
+        BZ->>CO: POST /oidc/token
+        CO-->>BZ: id_token RS256, name + handle claims
+        BZ->>BZ: mint own session
     end
     end
 
-    M->>OW: chat
-    OW->>LL: /v1/chat/completions over vmbr1
+    rect rgb(244, 240, 247)
+    Note over M,GPU: Inference — a member's own API key, issued at corliss /api/
+    M->>C: POST https://api.apex/v1/chat/completions
+    C->>LL: reverse_proxy 10.1.1.112:4000
     LL->>GPU: route to an available node
-    GPU-->>M: streamed response through open-webui and Caddy
-
-    Note over M,LL: A member's own API key skips the UI entirely —<br/>issued at corliss /api/, used against https://api.apex
-```
-
-### Revocation — why redis exists
-
-Open WebUI authenticates from its **own** session JWT after the exchange, so
-corliss is not consulted again until that token expires. The gate at
-`/oidc/authorize` therefore cannot end a session already in flight; the
-back-channel can.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor A as Admin
-    participant CO as corliss /manage/
-    participant HV as happyview registry
-    participant OW as open-webui
-    participant R as redis
-    actor M as Revoked member
-
-    A->>CO: revoke, authored by the admin's own registry session
-    CO->>HV: write revocation event
-    CO->>OW: POST /oauth/backchannel-logout<br/>signed logout_token, CT-to-CT on vmbr1
-    OW->>R: SET open-webui:auth:user:id:revoked_at
-    Note over OW,R: without redis this handler can only drop stored OAuth<br/>sessions — it cannot kill the JWT the browser is using
-    M->>OW: next request with the old JWT
-    OW->>R: check revoked_at
-    OW-->>M: signed out, in seconds rather than at JWT_EXPIRES_IN
+    GPU-->>M: streamed response through litellm and Caddy
+    end
 ```
 
 **The two addresses for the same service are not interchangeable.** `corliss`
-reaches `happyview`, `litellm` and `open-webui` at their **internal**
+reaches `happyview`, `litellm` and `scn-notes` at their **internal**
 `10.1.1.x` addresses, while the links it renders for a member's browser use the
 public origins. Conflating them breaks quietly: the internal happyview call must
 still present `Host: view.<domain>` or the AppView answers HTTP 421, and

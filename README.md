@@ -57,7 +57,7 @@ itself from this repo.
        renaming the host.
      - **Domain**: required before provisioning the proxy. Its Caddy routes
        are built from `cluster_domain`, and every service's public URL
-       (`owui.`, `api.`, `view.`, …) derives from it, so setting it once moves
+       (`chat.`, `api.`, `view.`, …) derives from it, so setting it once moves
        them all together. Scripted: `scn-config nonint set-domain example.com`.
      - **Registry service DID**: the account whose repo holds the public admin
        roster. Provisioning succeeds without it and nobody is an admin, so it
@@ -119,12 +119,11 @@ itself from this repo.
    cd /opt/corliss-ops/ansible
    # provision each — create over the API, configure over SSH.
    #    object store first: it's the restic backend the backup job writes to.
-   #    postgres before happyview/litellm/scn-notes/corliss/open-webui —
+   #    postgres before happyview/litellm/scn-notes/corliss —
    #    each of those roles creates its own role + database on the postgres CT.
    ansible-playbook provision.yml --limit object-store
    ansible-playbook provision.yml --limit postgres
-   ansible-playbook provision.yml --limit redis   # before open-webui, which
-                                                  #   builds its REDIS_URL from it
+   ansible-playbook provision.yml --limit redis
    ansible-playbook provision.yml --limit proxy
    ansible-playbook provision.yml --limit happyview
    ansible-playbook provision.yml --limit litellm
@@ -133,7 +132,6 @@ itself from this repo.
    ansible-playbook provision.yml --limit pds        # ~15-30 min: builds
                                                   #   from source on a cold CT
    ansible-playbook provision.yml --limit corliss
-   ansible-playbook provision.yml --limit open-webui
    ansible-playbook provision.yml --limit beszel     # the monitoring hub
    ansible-playbook monitor-agent.yml   # then every agent: services provisioned
                                         #   before the hub skipped theirs

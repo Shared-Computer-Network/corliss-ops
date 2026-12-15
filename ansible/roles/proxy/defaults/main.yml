@@ -42,30 +42,16 @@ caddy_acme_email: ""
 # Optional `redirects: [{ from, to, code, skip_if_cookie }]` per entry —
 # edge-level 302s (Caddy `handle <from> { redir <to> <code> }`, evaluated
 # before the catch-all reverse_proxy) for cases the upstream app can't do
-# itself. open-webui's is the motivating case: it has no native "skip
-# straight to the only OAuth provider" option (open-webui/open-webui#24325),
-# so /auth* is redirected straight to the OIDC login route instead of
-# showing an intermediate page.
+# itself, e.g. skipping a login page that offers only one OAuth provider.
+# No route uses it today; Open WebUI's /auth* → /oauth/oidc/login was the
+# motivating case until it was removed.
 #
-# `skip_if_cookie: token` is load-bearing, not optional polish: open-webui's
-# OIDC callback always finishes by redirecting the browser BACK to this same
-# /auth path (its frontend reads the just-set `token` session cookie there
-# and completes login client-side) — a blind /auth* redirect also catches
-# that completion request and bounces it into a fresh OIDC round-trip
-# forever (the app-side log shows a successful token exchange on every
-# cycle, the browser just never lands). Only shortcut to the provider when
-# that cookie is genuinely absent (a first-time visitor); let a request that
-# already carries it fall through to the real app instead.
+# `skip_if_cookie: <name>` lets a request carrying that cookie fall through to
+# the real app instead of redirecting. It matters whenever the app's own login
+# completion lands back on the redirected path: a blind redirect catches that
+# completion request too and loops it through a fresh OAuth round-trip forever.
 caddy_proxy_hosts:
   - { domain: "api.{{ cluster_domain }}", service: litellm, port: 4000 }
-  - domain: "owui.{{ cluster_domain }}"
-    service: open-webui
-    port: 8080
-    redirects:
-      - from: "/auth*"
-        to: "/oauth/oidc/login"
-        code: 302
-        skip_if_cookie: token
   - { domain: "view.{{ cluster_domain }}", service: happyview, port: 3000 }
   # scn-chat, the SCN AI-assistant chat app. atproto OAuth sign-in (not
   # OIDC), so no redirects: the happyview shape. Internal :3000.

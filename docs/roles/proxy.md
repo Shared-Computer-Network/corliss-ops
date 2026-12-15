@@ -92,7 +92,7 @@ Defined in [`defaults/main.yml`](../../ansible/roles/proxy/defaults/main.yml):
 | `caddy_apt_version` | `2.11.2-1~bpo13+1` | Exact apt version pin. **Not** generic: `~bpo13` names Debian 13, so a base-image change means re-pinning here. It fails loudly at apt rather than installing something else. |
 | `caddy_disable_mptcp` | `true` | Runs Caddy with `GODEBUG=multipathtcp=0` from a systemd drop-in. False removes the drop-in. See [Notes](#notes). |
 | `caddy_trusted_proxies` | `[]` | Addresses whose `X-Forwarded-*` headers Caddy trusts instead of overwriting. Empty renders no `servers` block at all, so a cluster where this Caddy is the outermost proxy is unaffected. See [Notes](#notes). |
-| `caddy_proxy_hosts` | *(litellm)* | The routes. Each entry `{ domain, service, port }` maps a public domain to an internal service; the upstream IP is derived from that service's CTID via `hostvars[service].ansible_host` (`10.1.1.<ctid>`), never hardcoded. Ships with the live `litellm` route (`api.{{ cluster_domain }}`); the `:80` health/redirect site keeps the config sound even before a CTID is assigned. An entry may also carry `redirects: [{ from, to, code, skip_if_cookie }]` — edge-level `handle <from> { redir <to> <code> }` blocks, evaluated before the catch-all `reverse_proxy`, for cases the upstream app can't redirect itself (e.g. open-webui's `/auth*` → `/oauth/oidc/login`, since it has no native "skip the login page when OAuth is the only option"). `skip_if_cookie` names a cookie whose presence lets the request fall through to the real app instead of redirecting — see [Notes](#notes) below, it's load-bearing for open-webui, not optional. An entry without redirects may carry `block_paths: [<path matcher>, …]`, each rendered as `respond <path> 404` ahead of the `reverse_proxy`, for paths the upstream serves but the edge must not publish (the sync relay's `/internal/*`). `allow_paths: [<path matcher>, …]` carves exceptions out of those, each rendered as a `handle <path> { reverse_proxy … }` that Caddy runs before the `respond` (the Beszel hub's `/_/images/*`, which its sign-in page loads from inside the blocked `/_/`). |
+| `caddy_proxy_hosts` | *(litellm)* | The routes. Each entry `{ domain, service, port }` maps a public domain to an internal service; the upstream IP is derived from that service's CTID via `hostvars[service].ansible_host` (`10.1.1.<ctid>`), never hardcoded. Ships with the live `litellm` route (`api.{{ cluster_domain }}`); the `:80` health/redirect site keeps the config sound even before a CTID is assigned. An entry may also carry `redirects: [{ from, to, code, skip_if_cookie }]` — edge-level `handle <from> { redir <to> <code> }` blocks, evaluated before the catch-all `reverse_proxy`, for cases the upstream app can't redirect itself (e.g. skipping a login page that offers only one OAuth provider; no route uses it today — Open WebUI's `/auth*` → `/oauth/oidc/login` was the motivating case until it was removed). `skip_if_cookie` names a cookie whose presence lets the request fall through to the real app instead of redirecting — see [Notes](#notes) below for why that matters. An entry without redirects may carry `block_paths: [<path matcher>, …]`, each rendered as `respond <path> 404` ahead of the `reverse_proxy`, for paths the upstream serves but the edge must not publish (the sync relay's `/internal/*`). `allow_paths: [<path matcher>, …]` carves exceptions out of those, each rendered as a `handle <path> { reverse_proxy … }` that Caddy runs before the `respond` (the Beszel hub's `/_/images/*`, which its sign-in page loads from inside the blocked `/_/`). |
 | `caddy_catch_all` | `{ service: pds, port: 3000, ask: /_tls-check }` | Where a hostname with no route goes: member handles, to the PDS, on the cluster domain or a separate handle domain (`pds_handle_domain`) alike. In `acme` mode it renders a hostless `https://` site with `tls { on_demand }` and the global `on_demand_tls { ask http://<upstream>:<port><ask> }`; in `none` mode, the `:80` site's fallback. Skipped until the service has a CTID; `{}` disables it. Hostless on purpose, never `*.<domain>`: see [Notes](#notes). |
 
 Every route's **domain derives from `cluster_domain`** (set per cluster with
@@ -107,7 +107,6 @@ The committed routes, and what each publishes of its upstream:
 | -------- | ------- | ------------------- |
 | apex | `corliss` | everything except `/admin/login/` and `/membership/events`, which answer 404 |
 | `api.` | `litellm` | everything, `/ui` included (the admin panel, behind the master key; see [zai-ops#44](https://github.com/Z-Space-Society/zai-ops/issues/44)) |
-| `owui.` | `open-webui` | everything; `/auth*` is redirected to the OIDC login unless the session cookie is present |
 | `view.` | `happyview` | everything |
 | `chat.` | `scn-chat` | everything |
 | `pds.` | `pds` | everything, `/admin` and `com.atproto.admin.*` included (behind basic auth; see [zai-ops#44](https://github.com/Z-Space-Society/zai-ops/issues/44)) |
@@ -134,8 +133,8 @@ In `acme` mode the point is a chain browsers trust, so verify by hostname from
 **outside** the LAN, and never with `-k`:
 
 ```bash
-curl -sI https://owui.example.com/ | head -1       # must succeed without -k
-echo | openssl s_client -connect owui.example.com:443 -servername owui.example.com \
+curl -sI https://chat.example.com/ | head -1       # must succeed without -k
+echo | openssl s_client -connect chat.example.com:443 -servername chat.example.com \
   2>/dev/null | openssl x509 -noout -issuer -dates   # issuer: Let's Encrypt
 ssh root@10.1.1.<ctid> 'journalctl -u caddy --no-pager | grep -iE "obtain|challenge|acme"'
 ```
@@ -224,11 +223,6 @@ ss -HMlnp
   Iterate destructively in `none` mode (`scn-config nonint set-tls none`), then switch with
   `scn-config nonint set-tls acme`.
 
-- **open-webui's internal hairpin sees the same certificate the public does.**
-  It resolves the public origin to the proxy CT (see
-  [`open-webui`](open-webui.md)), and Caddy presents its Let's Encrypt
-  certificate on that hop too, which Debian's CA bundle already trusts.
-
 - **One certificate per hostname, by HTTP-01, is a choice with a known
   alternative.** DNS-01 with a wildcard would mean one `*.example.com` + apex
   cert and no inbound `:80` at all, at the price of an `xcaddy` build for the
@@ -316,9 +310,9 @@ ss -HMlnp
   a directive that isn't itself a `handle` block doesn't share in that
   mutual-exclusion guarantee, so it would fire unconditionally alongside
   whichever `handle` block matched.
-- **A blind `/auth*` redirect breaks open-webui's own OIDC login completion —
-  `skip_if_cookie: token` is required, not decorative.** open-webui's OIDC
-  callback always finishes by redirecting the browser *back* to `/auth` (its
+- **A blind login-path redirect can break the app's own OAuth completion —
+  `skip_if_cookie` exists for that.** Learned on Open WebUI (since removed),
+  whose OIDC callback always finished by redirecting the browser *back* to `/auth` (its
   frontend reads the just-set `token` session cookie there and completes
   login client-side) — an edge redirect that intercepts every `/auth*`
   request unconditionally also catches that completion request and bounces

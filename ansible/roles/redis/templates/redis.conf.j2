@@ -15,7 +15,7 @@
 # Redis starts before systemd-networkd has assigned 10.1.1.<ctid>, cannot bind an
 # address that does not exist yet, and — unlike Postgres, which hit the same race
 # and merely warned — treats it as FATAL and refuses to start. Loud rather than
-# silent, but the outcome is still that open-webui's revocation store is missing,
+# silent, but the outcome is still that the revocation store is missing,
 # which fails in the direction that RESURRECTS revoked members' sessions (see the
 # persistence note below). The wildcard binds whatever exists whenever it exists,
 # so there is no ordering dependency left to lose; preferred over an
@@ -52,7 +52,7 @@ maxmemory-policy {{ redis_maxmemory_policy }}
 #
 # Be clear-eyed about the direction this fails, though: a restart RESURRECTS
 # every revoked member's session, because the marker that killed their token is
-# gone. That window is bounded by open-webui's JWT_EXPIRES_IN (4h) and by
+# gone. That window is bounded by the relying party's own token lifetime and by
 # nothing else — which is the single sharpest reason that value stays short.
 save ""
 appendonly no

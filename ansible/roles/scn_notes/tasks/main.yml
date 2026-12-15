@@ -14,7 +14,7 @@
 # fails the play unless /health reports auth=corliss.
 
 # --- Provision the role + database on the postgres CT ------------------------------
-# Same idiom as happyview/litellm/open-webui: the postgres superuser is peer-only,
+# Same idiom as happyview/litellm: the postgres superuser is peer-only,
 # so all psql calls are delegated to the postgres CT. Probe first (psql has no
 # IF NOT EXISTS for ROLE or DATABASE), then branch. Password passed via env ($VAR)
 # so it never reaches the shell history or the process list; no_log keeps it out of

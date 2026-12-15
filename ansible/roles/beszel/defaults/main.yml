@@ -49,7 +49,7 @@ beszel_admin_email: "admin@{{ cluster_domain }}"
 # corliss_beszel_oidc_client_secret in group_vars, which corliss renders too.
 #
 # The client id is a local default: keep it equal to the corliss role's
-# corliss_beszel_oidc_client_id, the convention openwebui_oidc_client_id uses.
+# corliss_beszel_oidc_client_id.
 beszel_oidc_client_id: beszel
 # What the sign-in button names: the cluster, which is what an admin signs in to.
 beszel_oidc_display_name: "{{ cluster_domain }}"
