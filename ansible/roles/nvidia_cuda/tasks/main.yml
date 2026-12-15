@@ -69,11 +69,14 @@
     name: [curl, mokutil]
     state: present
 
+# Read-only, so it runs in --check too: a dry run that skips it would pass
+# a node the real run then fails.
 - name: Read the Secure Boot state
   ansible.builtin.command: mokutil --sb-state
   register: secure_boot
   changed_when: false
   failed_when: false
+  check_mode: false
 
 - name: Fail if Secure Boot is enabled
   ansible.builtin.assert:
