@@ -1,7 +1,8 @@
 ---
 # The NVIDIA driver and CUDA toolkit of the node's stack (nvidia_stack, one of
-# nvidia_stacks in group_vars/nvidia_nodes.yml), installed at exactly the
-# pinned versions and held. See docs/roles/nvidia_cuda.md.
+# nvidia_stacks in group_vars/nvidia_nodes.yml). The driver is installed at
+# exactly its pinned version and held; an apt toolkit by name, so its build
+# floats within the release. See docs/roles/nvidia_cuda.md.
 #
 # Production nodes run these, so two rules hold throughout:
 #   - Before any install, apt simulates it, and the run stops if apt would
@@ -92,13 +93,13 @@
 
 # --- Guard -------------------------------------------------------------------------
 
-# Everything this role installs from apt, at its pinned version: the driver,
-# the kernel headers metapackage and the toolkit's packages.
+# Everything this role installs from apt: the driver at its pinned version,
+# the kernel headers metapackage, and the toolkit's packages by name.
 - name: List the stack's packages
   ansible.builtin.set_fact:
     _driver_pkgs: "{{ ['linux-headers-amd64'] + (_stack.driver | dict2items | map(attribute='key') | zip(_stack.driver.values()) | map('join', '=') | list) }}"
     _pin_pkgs: "{{ (_stack.pin_packages | default({})) | dict2items | map(attribute='key') | zip((_stack.pin_packages | default({})).values()) | map('join', '=') | list }}"
-    _toolkit_pkgs: "{{ _stack.toolkit.packages | dict2items | map(attribute='key') | zip(_stack.toolkit.packages.values()) | map('join', '=') | list }}"
+    _toolkit_pkgs: "{{ _stack.toolkit.packages | default([]) }}"
 
 # apt-get -s only simulates, as root so it reads the same state the install
 # will. A Remv line means apt would take something out to make room: stop and
@@ -165,7 +166,8 @@
 # --- Toolkit -----------------------------------------------------------------------
 
 # From apt where the stack's repository has it. Installed beside any older
-# toolkit, which stays; the build names this one's path.
+# toolkit, which stays; the build names this one's path. `present`, not
+# `latest`: a newer build within the release comes from apt-upgrade.yml.
 - name: Install the CUDA toolkit
   ansible.builtin.apt:
     name: "{{ _toolkit_pkgs }}"

@@ -24,10 +24,12 @@
 #     commit to the role and a provision of that CT, which is why each one is
 #     checked here: apt reads a pinned CT as current while it is behind.
 #   - On the nodes, the pins are the GPU stack (gpu_stack_pins, in
-#     group_vars/nvidia_nodes.yml and intel_xpu_nodes.yml). Most are held, but
-#     not every one is, so apply first simulates the upgrade and refuses a node
-#     where it would move a pinned package or remove anything. The other nodes
-#     still upgrade. A newer pinned package in the archive is reported, not taken.
+#     group_vars/nvidia_nodes.yml and intel_xpu_nodes.yml). Each should be
+#     held, but rather than trust that, apply first simulates the upgrade and
+#     refuses a node where it would move a pinned package or remove anything.
+#     The other nodes still upgrade. A newer pinned package in the archive is
+#     reported, not taken. An NVIDIA toolkit isn't a pin: its build moves
+#     within its release (cuda-toolkit-13-5 stays 13.5).
 #
 # A node is never rebooted. Its line says when a newer kernel is installed than
 # the one running, and whether DKMS built the GPU driver for it: reboot only a

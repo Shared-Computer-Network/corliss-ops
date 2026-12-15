@@ -3,9 +3,10 @@
 # (roles/nvidia_cuda). Each node records which one in its inventory entry
 # (nvidia_stack, set with node-config nonint set-gpu-stack <node> <stack>);
 # the stacks themselves, with their exact versions, are blueprint and live
-# here. Moving a stack to a newer build is a deliberate change here, tried on
+# here. Moving a driver to a newer build is a deliberate change here, tried on
 # one node first, never an apt upgrade: the pins are installed at exactly
-# these versions and held.
+# these versions and held. An apt toolkit is the exception: its release is
+# fixed by its package name and its build floats (toolkit.packages below).
 #
 # Two stacks because NVIDIA split its cards. CUDA 13 dropped Maxwell, Pascal
 # and Volta, and the 580 driver branch is the last that drives them; NVIDIA's
@@ -37,8 +38,13 @@ nvidia_stacks:
     toolkit:
       version: "13.5"
       path: /usr/local/cuda-13.5
-      packages:
-        cuda-toolkit-13-5: "13.5.1-1"
+      # By name only: the name fixes the release (13.5), and the build within
+      # it floats. A fresh install takes the newest 13.5 build and
+      # apt-upgrade.yml moves it on; point builds are bug fixes that the
+      # driver supports, need no reboot and no llama.cpp rebuild. The build
+      # that ran is still recorded (gpu_stack_packages), and node-health
+      # holds the release to toolkit.version.
+      packages: [cuda-toolkit-13-5]
     # FlashAttention kernels for every KV cache quantisation (orca runs a q8_0 cache).
     llama_cmake_flags: ["-DGGML_CUDA_FA_ALL_QUANTS=ON"]
 
@@ -50,7 +56,7 @@ nvidia_stacks:
     toolkit:
       version: "12.9"
       path: /usr/local/cuda-12.9
-      packages: {}
+      packages: []
       runfile_url: https://developer.download.nvidia.com/compute/cuda/12.9.1/local_installers/cuda_12.9.1_575.57.08_linux.run
       # NVIDIA publishes MD5 only (12.9.1/docs/sidebar/md5sum.txt:
       # a52d6c204bd4268627dfdab8bfeeb0d1); this is the SHA-256 of the file
@@ -64,4 +70,5 @@ nvidia_stacks:
 # The node's stack, and what node-facts.yml and node-health.yml check against
 # (the same keys the Intel group sets in intel_xpu_nodes.yml).
 nvidia_stack_def: "{{ nvidia_stacks[nvidia_stack] if nvidia_stack is defined else {} }}"
-gpu_stack_pins: "{{ (nvidia_stack_def.driver | default({})) | combine(nvidia_stack_def.pin_packages | default({}), nvidia_stack_def.toolkit.packages | default({})) }}"
+# The toolkit is not among the pins: its build floats (toolkit.packages above).
+gpu_stack_pins: "{{ (nvidia_stack_def.driver | default({})) | combine(nvidia_stack_def.pin_packages | default({})) }}"
