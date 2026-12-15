@@ -2,13 +2,15 @@
 # Configure the inference nodes, one play per vendor group. Run from inside
 # CT 100 after a node has been registered with node-config:
 #
-#   ansible-playbook inference.yml --limit q02b   # NVIDIA: driver + CUDA, llama.cpp
-#   ansible-playbook inference.yml --limit q02a   # Intel Max: pinned kernel, LTS 2523
+#   ansible-playbook inference.yml --limit orca   # NVIDIA: driver + CUDA, llama.cpp instances
+#   ansible-playbook inference.yml --limit mink   # Intel Max: pinned kernel, LTS 2523
 #
-# NVIDIA nodes get the NVIDIA driver + CUDA, then llama.cpp built and the
-# llama-server unit installed. Intel Max nodes get the intel_xpu role, which
-# reboots the node up to twice (into the pinned kernel, then to load the driver
-# through scn-pvc-init); nothing serves on them yet.
+# NVIDIA nodes get their stack's driver and CUDA toolkit (nvidia_cuda), then
+# llama.cpp built for their cards and their inference@ instances (inference).
+# Each part runs alone by its tag: --tags nvidia_cuda, --tags inference. Intel
+# Max nodes get the intel_xpu role, which reboots the node up to twice (into
+# the pinned kernel, then to load the driver through scn-pvc-init); nothing
+# serves on them yet.
 #
 # The hosts come from the git-ignored runtime inventory (inventory/local.yml);
 # the committed inventory only declares empty groups, so a no-`--limit` run is
@@ -25,7 +27,7 @@
 # up sudo by SSH key (tasks/sudo_by_key.yml), then gives each of the Proxmox
 # host's admins an account, from the list host-config published into CT 100
 # (tasks/admin_accounts.yml), before any vendor role. Those three alone:
-# node-config nonint apply-admins.
+# node-config nonint apply-admins (--tags sshd_keys_only,sudo_by_key,admin_accounts).
 #
 # Every play ends with the Beszel monitoring agent (roles/monitor_agent), last
 # so that its skips (no hub) end only that role. Alone, with nothing else from
@@ -40,8 +42,13 @@
   remote_user: ansible
   become: true
   pre_tasks:
+    # Alone: --tags sshd_keys_only. `apply` carries the tag to the included tasks.
     - name: Turn off password SSH logins
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/sshd_keys_only.yml"
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/tasks/sshd_keys_only.yml"
+        apply:
+          tags: sshd_keys_only
+      tags: sshd_keys_only
     # Alone: --tags sudo_by_key. `apply` carries the tag to the included tasks.
     - name: Set up sudo by SSH key
       ansible.builtin.include_tasks:
@@ -55,13 +62,14 @@
         apply:
           tags: admin_accounts
       tags: admin_accounts
-  # Tagged so the driver can be run alone (--tags nvidia_cuda), e.g. to repair
-  # it without touching the llama.cpp build.
+  # Tagged so each part runs alone: the driver and toolkit (--tags nvidia_cuda)
+  # without touching what serves, or the build and instances (--tags inference)
+  # without touching the driver.
   roles:
     - role: nvidia_cuda
       tags: nvidia_cuda
-    - role: llama_server
-      tags: llama_server
+    - role: inference
+      tags: inference
     - role: monitor_agent
       tags: monitor_agent
 
@@ -70,8 +78,13 @@
   remote_user: ansible
   become: true
   pre_tasks:
+    # Alone: --tags sshd_keys_only. `apply` carries the tag to the included tasks.
     - name: Turn off password SSH logins
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/sshd_keys_only.yml"
+      ansible.builtin.include_tasks:
+        file: "{{ playbook_dir }}/tasks/sshd_keys_only.yml"
+        apply:
+          tags: sshd_keys_only
+      tags: sshd_keys_only
     # Alone: --tags sudo_by_key. `apply` carries the tag to the included tasks.
     - name: Set up sudo by SSH key
       ansible.builtin.include_tasks:

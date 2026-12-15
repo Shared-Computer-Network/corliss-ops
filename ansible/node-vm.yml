@@ -20,7 +20,7 @@
 #      it is attached as virtiofs0. The mapping is the host's build, like
 #      passthrough: its existence is the switch, so a host without one is
 #      left alone.
-#   3. In the guest: the share in fstab at llama_model_dir (/opt/models),
+#   3. In the guest: the share in fstab at /opt/models,
 #      read-write, nofail, and mounted once the VM runs with it, so
 #      inference.yml can fetch models onto it. Models can be downloaded again,
 #      so the share is not backed up.
@@ -44,7 +44,7 @@
   vars:
     vm_agent: "enabled=1,fstrim_cloned_disks=1"
     vm_model_share: models
-    vm_model_mount: "{{ llama_model_dir | default('/opt/models') }}"
+    vm_model_mount: /opt/models
     _api_auth: >-
       PVEAPIToken={{ proxmox_api_user }}!{{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}
     _api_vm: >-

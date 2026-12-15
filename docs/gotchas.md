@@ -222,13 +222,32 @@ Hard-won lessons on the bare-metal **inference nodes** (Debian 13 + NVIDIA):
   won't load otherwise. Manual BIOS step; `nvidia_cuda` asserts it and fails fast.
 - **Trixie needs `contrib non-free`.** The minimal install only enables
   `main non-free-firmware`; the NVIDIA packages aren't visible until you add them.
-- **`nvidia-cuda-toolkit-gcc` bridges the GCC 14 / nvcc 12.4 mismatch.** Without
-  it the CUDA build fails on a compiler-version check.
+- **CUDA 13 and the 580 driver are the end of the line for Pascal.** CUDA 13
+  dropped Maxwell, Pascal and Volta (a 1080 Ti is sm61), and 580 is the last
+  driver branch for them. NVIDIA's debian13 repository carries neither 580 nor
+  `cuda-toolkit-12-9`, so a Pascal node (owl, salmon) stays on Debian's
+  `nvidia-driver` and takes CUDA 12.9.1 from NVIDIA's runfile, toolkit only.
+  That is the `pascal` stack (`group_vars/nvidia_nodes.yml`); never point a
+  Pascal node at `current`.
+- **Debian's own CUDA (`nvidia-cuda-toolkit`, 12.4) is not used any more.** It
+  needed `nvidia-cuda-toolkit-gcc` to bridge GCC 14, and installing it on a node
+  with NVIDIA's packages would remove `cuda-drivers` and `nvidia-open`. The
+  `nvidia_cuda` role now refuses any install whose simulation removes a package.
+- **Installing a newer `cuda-toolkit-X-Y` moves `/usr/local/cuda`.** It is an
+  alternative in auto mode, so the newest toolkit wins. Builds and scripts here
+  name the toolkit's own path; anything hand-built that uses `/usr/local/cuda`
+  moves with it.
+- **`git` refuses a checkout owned by another user, even under `sudo`**
+  ("dubious ownership"). Reading a hand-made checkout on a node:
+  `sudo git -c safe.directory='*' -C <dir> log -1`. The `inference` role clones
+  its own root-owned source instead of reusing one.
 - **`systemd-networkd` won't DHCP without a `.network` file.** Create
   `/etc/systemd/network/20-wired.network` with `DHCP=yes` during node prep, or the
   node never comes up on the network.
 - **CUDA arch is auto-detected** from `nvidia-smi` (`compute_cap`) — no per-host
-  build flag to maintain.
+  build flag to maintain. It is part of the build's directory name, with the
+  llama.cpp tag and the toolkit, so a node never runs a build made for other
+  cards.
 
 Lessons on the **`litellm` CT floor embedder** (the always-on CPU embedding model):
 

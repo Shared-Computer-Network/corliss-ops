@@ -190,8 +190,8 @@ each way also gives the machine its alerts.
   node-config nonint apply-monitor-agent orca           # changed=0
   ```
 
-  This is how orca and owl move over. It runs only the agent's tasks, never
-  the driver or `llama-server` roles, which must not run on them.
+  This is how orca and owl moved over. It runs only the agent's tasks, never
+  the driver or serving roles.
 
 ## Intel Max 1100 nodes
 

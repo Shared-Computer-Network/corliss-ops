@@ -13,10 +13,8 @@ gpu_pci_vendor_ids:
 # The driver stack each vendor's role installs. Every facts record carries
 # their installed versions, so "what ran here" is a file, not a memory.
 gpu_stack_packages:
-  nvidia:
-    - nvidia-driver
-    - nvidia-cuda-toolkit
-    - nvidia-cuda-toolkit-gcc
+  # An NVIDIA node's are its stack's pinned packages (group_vars/nvidia_nodes.yml).
+  nvidia: "{{ (gpu_stack_pins | default({})).keys() | list }}"
   intel:
     - intel-i915-dkms
     - intel-fw-gpu

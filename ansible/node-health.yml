@@ -11,11 +11,14 @@
 #   - lspci shows that many GPUs from its registered vendor
 #   - the vendor's driver tool answers and sees that many
 #   - no systemd unit has failed
-#   - its serving unit, once installed, is active and /health answers 200
+#   - every inference instance its config declares is active and /health
+#     answers 200 (an NVIDIA node that declares none passes)
+#   - an NVIDIA node's CUDA toolkit is its stack's release
 #   - its Beszel agent, if it has one, has the fingerprint for this node's
 #     registered name (one that doesn't would be re-enrolled as a new system)
 #   - its driver stack is at the versions its vendor group pins
-#     (gpu_stack_pins, group_vars/intel_xpu_nodes.yml), where there are pins
+#     (gpu_stack_pins: group_vars/intel_xpu_nodes.yml, and an NVIDIA node's
+#     stack in group_vars/nvidia_nodes.yml), where there are pins
 # The result goes to /var/lib/corliss-ops/nodes/<node>/health.json beside the
 # facts, ends with one Summary line per node, and a node that fails a check
 # fails the run (failed=1 in the PLAY RECAP). See ADR-0014.
@@ -47,13 +50,23 @@
             ok: "{{ node_record.failed_units | length == 0 }}"
             detail: "{{ node_record.failed_units | join(', ') if node_record.failed_units else 'none' }}"
           - check: serving
-            ok: >-
-              {{ not node_record.serving.loaded
-                 or (node_record.serving.active == 'active' and node_record.serving.health == 200) }}
+            ok: "{{ _serving_bad | length == 0 }}"
             detail: >-
-              {{ (node_record.serving.unit ~ ' ' ~ node_record.serving.active ~ ', /health '
-                  ~ (node_record.serving.health | default('no answer', true)))
-                 if node_record.serving.loaded else 'no serving unit installed yet' }}
+              {{ 'no instances declared' if not _serving
+                 else (_serving | length ~ ' up, /health 200') if not _serving_bad
+                 else (_serving_bad | map(attribute='unit') | zip(
+                         _serving_bad | map(attribute='active') | map('default', 'not loaded', true),
+                         _serving_bad | map(attribute='health') | map('default', 'no answer', true))
+                       | map('join', ' ') | join('; ')) }}
+          - check: CUDA toolkit
+            ok: "{{ _toolkit_want is none or node_record.toolkit.release | default(none) == _toolkit_want }}"
+            detail: >-
+              {{ 'not an NVIDIA node' if gpu_vendor | default('') != 'nvidia'
+                 else 'no stack recorded: node-config nonint set-gpu-stack ' ~ inventory_hostname ~ ' <stack>'
+                      if _toolkit_want is none
+                 else 'release ' ~ (node_record.toolkit.release | default('not found', true))
+                      ~ ((', stack ' ~ nvidia_stack ~ ' wants ' ~ _toolkit_want)
+                         if node_record.toolkit.release | default(none) != _toolkit_want else '') }}
           - check: monitoring agent's name
             ok: "{{ node_record.monitor_agent.fingerprint_matches | default(none) is not false }}"
             detail: >-
@@ -71,6 +84,11 @@
         _want: "{{ gpu_count | int if gpu_count is defined else none }}"
         _pci: "{{ node_record.pci_gpus | length }}"
         _pins: "{{ gpu_stack_pins | default({}) }}"
+        _serving: "{{ node_record.serving | default([]) }}"
+        _serving_bad: "{{ _serving | rejectattr('active', 'equalto', 'active') | list + (_serving | selectattr('active', 'equalto', 'active') | rejectattr('health', 'equalto', 200) | list) }}"
+        _toolkit_want: >-
+          {{ nvidia_stack_def.toolkit.version
+             if gpu_vendor | default('') == 'nvidia' and nvidia_stack is defined else none }}
         _drift: >-
           {%- set out = [] -%}
           {%- for name, pinned in _pins.items() -%}

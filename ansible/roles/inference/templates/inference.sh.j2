@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Managed by corliss-ops (roles/inference): the {{ item.name }} instance, from
+# this node's inference_instances. Edits here are put back on the next run;
+# change it with node-config nonint set-instances {{ inventory_hostname }}.
+set -euo pipefail
+
+# llama.cpp {{ llama_cpp_version }}, built for sm{{ inference_cuda_arch }} with CUDA {{ nvidia_stack_def.toolkit.version }}.
+export LD_LIBRARY_PATH={{ nvidia_stack_def.toolkit.path }}/lib64
+{% for key, value in (item.env | default({})).items() %}
+export {{ key }}={{ value | string | quote }}
+{% endfor %}
+
+exec {{ inference_build_dir }}/bin/llama-server \
+  -m {{ (inference_models_dir ~ '/' ~ item.model) | quote }} \
+  --host 0.0.0.0 --port {{ item.port }} \
+  --api-key-file {{ inference_key_file }}{% for arg in item.args | default([]) %} \
+  {{ arg | string | quote }}{% endfor %}
+

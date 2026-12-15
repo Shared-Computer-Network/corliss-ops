@@ -1,0 +1,311 @@
+---
+# llama.cpp serving as systemd instances of one template, inference@<name>,
+# each run by /etc/inference/<name>.sh. The instances are this node's
+# inference_instances (node-config nonint set-instances); the build is
+# llama_cpp_version for this node's cards and CUDA toolkit; the API key is
+# kept on CT 100. See docs/roles/inference.md.
+#
+# Adopts what orca and owl were built with by hand: the inference user, the
+# ai group, /etc/inference, /srv/ai-models and the key. It never deletes
+# anything: an old build, a script it doesn't manage, or another app's files
+# are reported and left alone.
+
+- name: Require a stack for the build
+  ansible.builtin.assert:
+    that: nvidia_stack_def.toolkit is defined
+    fail_msg: "{{ inventory_hostname }} records no NVIDIA stack; the nvidia_cuda role says how to set one."
+    quiet: true
+
+# --- Accounts + directories ------------------------------------------------------
+
+# The ai group is for people who stage models and read the scripts; the
+# inference user runs the instances. Members are left as they are.
+- name: Create the ai group
+  ansible.builtin.group:
+    name: ai
+    system: true
+
+- name: Create the inference group
+  ansible.builtin.group:
+    name: inference
+    system: true
+
+- name: Create the inference user
+  ansible.builtin.user:
+    name: inference
+    group: inference
+    groups: [ai]
+    append: true
+    system: true
+    shell: /usr/sbin/nologin
+    # No home is set: each instance gets its own (StateDirectory, HOME), and
+    # an account made by hand keeps whatever it has.
+    create_home: false
+
+# setgid so files made here belong to ai. The ai group can read, not write:
+# the scripts are rendered here, and an edit by hand would be put back.
+- name: Create the config directory
+  ansible.builtin.file:
+    path: "{{ inference_etc }}"
+    state: directory
+    owner: root
+    group: ai
+    mode: "2750"
+
+- name: Create the build directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ inference_root }}"
+    - "{{ inference_root }}/src"
+    - "{{ inference_root }}/llama.cpp"
+
+# Models are staged by hand (large, and re-downloadable), so the store is only
+# checked: its owner, mode and ACL are whoever staged them.
+- name: Look for the model store
+  ansible.builtin.stat:
+    path: "{{ inference_models_dir }}"
+  register: inference_models
+
+- name: Require the model store
+  ansible.builtin.assert:
+    that: inference_models.stat.isdir | default(false)
+    fail_msg: "{{ inference_models_dir }} is missing on {{ inventory_hostname }}; stage the models first (docs/roles/inference.md)."
+    quiet: true
+  when: inference_instances | length > 0
+
+- name: Look for each instance's model
+  ansible.builtin.stat:
+    path: "{{ inference_models_dir }}/{{ item.model }}"
+  loop: "{{ inference_instances }}"
+  loop_control:
+    label: "{{ item.name }}: {{ item.model }}"
+  register: inference_model_files
+
+- name: Require each instance's model
+  ansible.builtin.assert:
+    that: _missing | length == 0
+    fail_msg: "Missing in {{ inference_models_dir }}: {{ _missing | join(', ') }}. Stage them, then run again."
+    quiet: true
+  vars:
+    _missing: "{{ inference_model_files.results | rejectattr('stat.exists') | map(attribute='item.model') | list }}"
+
+# --- Build -------------------------------------------------------------------------
+
+# The cards' compute capability, e.g. 8.6 for a 3090: a fact of the hardware,
+# recorded in the node's facts, so not config.
+- name: Read the GPUs' compute capability
+  ansible.builtin.command: nvidia-smi --query-gpu=compute_cap --format=csv,noheader
+  register: inference_compute_cap
+  changed_when: false
+  check_mode: false
+
+# One directory per release, architecture and toolkit, so a bump builds
+# beside the current build and a rollback needs no rebuild.
+- name: Name the build
+  ansible.builtin.set_fact:
+    inference_cuda_arch: "{{ inference_compute_cap.stdout_lines | map('replace', '.', '') | unique | join('-') }}"
+    inference_build_dir: >-
+      {{ inference_root }}/llama.cpp/{{ llama_cpp_version }}-sm{{ inference_compute_cap.stdout_lines
+         | map('replace', '.', '') | unique | join('-') }}-cu{{ nvidia_stack_def.toolkit.version }}
+
+- name: Install the build toolchain
+  ansible.builtin.apt:
+    name: "{{ inference_build_packages }}"
+    state: present
+
+- name: Look for this build
+  ansible.builtin.stat:
+    path: "{{ inference_build_dir }}/bin/llama-server"
+  register: inference_build
+
+- name: Build llama.cpp
+  when: not inference_build.stat.exists
+  block:
+    - name: Fetch the llama.cpp release
+      ansible.builtin.git:
+        repo: "{{ llama_cpp_repo }}"
+        dest: "{{ inference_root }}/src/llama.cpp-{{ llama_cpp_version }}"
+        version: "{{ llama_cpp_version }}"
+        depth: 1
+        single_branch: true
+
+    # Static, so the build carries its own ggml and an old one never loads a
+    # new one's libraries. The CUDA runtime comes from the stack's toolkit,
+    # which the scripts put on LD_LIBRARY_PATH.
+    - name: Build and install llama.cpp (takes several minutes)
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          B=build-sm{{ inference_cuda_arch }}-cu{{ nvidia_stack_def.toolkit.version }}
+          cmake -B "$B" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DGGML_CUDA=ON \
+            -DCMAKE_CUDA_ARCHITECTURES={{ inference_cuda_arch | replace('-', ';') | quote }} \
+            -DCMAKE_CUDA_COMPILER={{ nvidia_stack_def.toolkit.path }}/bin/nvcc \
+            -DCMAKE_INSTALL_PREFIX={{ inference_build_dir | quote }} \
+            {{ nvidia_stack_def.llama_cmake_flags | default([]) | map('quote') | join(' ') }}
+          cmake --build "$B" --config Release -j "$(nproc)"
+          cmake --install "$B"
+        chdir: "{{ inference_root }}/src/llama.cpp-{{ llama_cpp_version }}"
+        executable: /bin/bash
+        creates: "{{ inference_build_dir }}/bin/llama-server"
+
+# --- Key -----------------------------------------------------------------------------
+
+# The node's API key: llama-server checks it, LiteLLM sends it. Its record is
+# on CT 100 (/root/.zai-secrets/inference_key_<node>, in the Tier-1 backup), so
+# a rebuilt node comes back with the key LiteLLM already has. A key already on
+# the node is adopted, never replaced; a new node gets a generated one.
+- name: Look for the key on CT 100
+  ansible.builtin.stat:
+    path: "{{ _zai_secrets_dir }}/inference_key_{{ inventory_hostname }}"
+  register: inference_key_secret
+  delegate_to: localhost
+  become: false
+
+- name: Read the key on the node
+  ansible.builtin.slurp:
+    src: "{{ inference_key_file }}"
+  register: inference_key_node
+  failed_when: false
+  no_log: true
+
+- name: Settle the key
+  ansible.builtin.set_fact:
+    inference_key: >-
+      {{ lookup('ansible.builtin.file', _zai_secrets_dir ~ '/inference_key_' ~ inventory_hostname)
+         if inference_key_secret.stat.exists else _node_key }}
+    inference_key_adopted: "{{ not inference_key_secret.stat.exists and _node_key | length > 0 }}"
+  vars:
+    _node_key: "{{ (inference_key_node.content | default('') | b64decode | trim) if inference_key_node.content is defined else '' }}"
+  no_log: true
+
+# Both exist and differ: LiteLLM has the node's, and CT 100's would break it.
+- name: Refuse two different keys
+  ansible.builtin.assert:
+    that: >-
+      not inference_key_secret.stat.exists or inference_key_node.content is not defined
+      or (inference_key_node.content | b64decode | trim) == inference_key
+    fail_msg: >-
+      {{ inventory_hostname }}'s {{ inference_key_file }} differs from CT 100's
+      {{ _zai_secrets_dir }}/inference_key_{{ inventory_hostname }}. Nothing was
+      changed. Keep the one LiteLLM uses: put it in the CT 100 file, then run again.
+    quiet: true
+  no_log: true
+
+- name: Record the node's key on CT 100
+  ansible.builtin.copy:
+    content: "{{ inference_key }}\n"
+    dest: "{{ _zai_secrets_dir }}/inference_key_{{ inventory_hostname }}"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  when: inference_key_adopted | bool
+  no_log: true
+
+- name: Generate a key for a node that has none
+  ansible.builtin.set_fact:
+    inference_key: "{{ lookup('ansible.builtin.password', _zai_secrets_dir ~ '/inference_key_' ~ inventory_hostname ~ ' chars=ascii_letters,digits length=64') }}"
+  when: inference_key | length == 0 and not ansible_check_mode
+  no_log: true
+
+- name: Install the key
+  ansible.builtin.copy:
+    content: "{{ inference_key }}\n"
+    dest: "{{ inference_key_file }}"
+    owner: root
+    group: inference
+    mode: "0640"
+  register: inference_key_installed
+  when: inference_key | length > 0
+  no_log: true
+
+# --- Unit + instances ----------------------------------------------------------------
+
+- name: Install the inference@ unit
+  ansible.builtin.copy:
+    src: inference@.service
+    dest: /etc/systemd/system/inference@.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: inference_unit
+  notify: reload systemd
+
+- name: Write each instance's script
+  ansible.builtin.template:
+    src: inference.sh.j2
+    dest: "{{ inference_etc }}/{{ item.name }}.sh"
+    owner: root
+    group: ai
+    mode: "0755"
+  loop: "{{ inference_instances }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: inference_scripts
+
+- name: Apply a unit change before starting anything
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start each instance
+  ansible.builtin.systemd:
+    name: "inference@{{ item.name }}"
+    enabled: true
+    state: started
+  loop: "{{ inference_instances }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: inference_started
+
+# One restart per instance, and only when what it runs changed: its script
+# (a new build or new flags), the unit, or the key. A start just now counts.
+- name: Restart instances whose script, unit or key changed
+  ansible.builtin.systemd:
+    name: "inference@{{ item.item.name }}"
+    state: restarted
+  loop: "{{ inference_scripts.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when:
+    - item is changed or inference_unit is changed or inference_key_installed is changed
+    - not (inference_started.results | selectattr('item.name', 'equalto', item.item.name) | first) is changed
+  register: inference_restarted
+
+- name: Wait for each instance to answer /health
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ item.port }}/health"
+    timeout: 5
+  register: inference_health
+  until: inference_health.status | default(0) == 200
+  retries: "{{ inference_health_retries }}"
+  delay: "{{ inference_health_delay }}"
+  loop: "{{ inference_instances }}"
+  loop_control:
+    label: "{{ item.name }} :{{ item.port }}"
+  when: not ansible_check_mode
+
+# --- Report ----------------------------------------------------------------------
+
+- name: Find scripts this role doesn't manage
+  ansible.builtin.find:
+    paths: "{{ inference_etc }}"
+    patterns: "*.sh"
+  register: inference_all_scripts
+
+- name: Report
+  ansible.builtin.debug:
+    msg:
+      - "llama.cpp {{ llama_cpp_version }} for sm{{ inference_cuda_arch }}, CUDA {{ nvidia_stack_def.toolkit.version }}: {{ inference_build_dir }}"
+      - "Instances: {{ inference_instances | map(attribute='name') | join(', ') or 'none' }}"
+      - "Key: {{ 'adopted from the node into CT 100' if inference_key_adopted | bool else 'from CT 100' }}"
+      - "Not managed here, left alone: {{ _others | join(', ') or 'nothing' }}"
+  vars:
+    _managed: "{{ inference_instances | map(attribute='name') | map('regex_replace', '$', '.sh') | list }}"
+    _others: "{{ inference_all_scripts.files | map(attribute='path') | map('basename') | reject('in', _managed) | list }}"

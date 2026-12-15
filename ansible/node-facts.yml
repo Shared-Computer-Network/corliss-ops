@@ -12,7 +12,8 @@
 # and zai-backup takes the directory along with the config. A record says:
 # this node, on this date, had this config (its inventory entry), this
 # corliss-ops version, this kernel and these packages held, these GPUs, this
-# driver, this serving unit, and this monitoring agent. See ADR-0014.
+# driver and CUDA toolkit, these inference instances, and this monitoring
+# agent. See ADR-0014.
 #
 # Read-only on the node: every probe is changed_when false and failed_when
 # false, so a missing tool (no driver yet, no pciutils) is recorded as missing
@@ -34,12 +35,11 @@
       - ansible_user
       - gpu_vendor
       - gpu_count
-      - llama_model_file
-      - llama_port
-      - llama_extra_args
+      - nvidia_stack
+      - inference_instances
       - xpu_power_limit
-    serving_unit: llama-server.service
-    serving_port: "{{ llama_port | default(8080) }}"
+      - beszel_gpu_collector
+      - vmid
   tasks:
     - name: Read held packages
       ansible.builtin.command: apt-mark showhold
@@ -83,7 +83,20 @@
       register: stack_versions
       changed_when: false
       failed_when: false
-      when: gpu_vendor | default('') in gpu_stack_packages
+      # An NVIDIA node with no stack recorded has no packages to ask about,
+      # and dpkg-query with none would list every package.
+      when:
+        - gpu_vendor | default('') in gpu_stack_packages
+        - gpu_stack_packages[gpu_vendor] | length > 0
+
+    # The stack's own nvcc, by path: owl's toolkit comes from NVIDIA's
+    # runfile, not a package, so this is the one record of its version.
+    - name: Read the CUDA toolkit's version
+      ansible.builtin.command: "{{ nvidia_stack_def.toolkit.path }}/bin/nvcc --version"
+      register: nvcc_version
+      changed_when: false
+      failed_when: false
+      when: gpu_vendor | default('') == 'nvidia' and nvidia_stack is defined
 
     - name: List failed systemd units
       ansible.builtin.command: systemctl --failed --plain --no-legend
@@ -91,18 +104,39 @@
       changed_when: false
       failed_when: false
 
-    - name: Read the serving unit's state
+    # One inference@<name> per declared instance (roles/inference).
+    - name: Read each instance's unit state
       ansible.builtin.command: >-
-        systemctl show {{ serving_unit }} -p LoadState -p ActiveState -p UnitFileState
-      register: serving_show
+        systemctl show inference@{{ item.name }} -p LoadState -p ActiveState -p UnitFileState
+      loop: "{{ inference_instances | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: instance_show
       changed_when: false
       failed_when: false
 
-    - name: Parse the serving unit's state
-      ansible.builtin.set_fact:
-        serving_state: >-
-          {{ dict(serving_show.stdout_lines | default([]) | select('search', '=')
-                  | map('split', '=', 1)) }}
+    - name: Ask each running instance for its health
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ item.item.port }}/health"
+        timeout: 5
+        status_code: [200, 503]
+      loop: "{{ instance_show.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.name }} :{{ item.item.port }}"
+      register: instance_health
+      failed_when: false
+      when: >-
+        (dict(item.stdout_lines | default([]) | select('search', '=')
+              | map('split', '=', 1))).ActiveState | default('') == 'active'
+
+    # Scripts in /etc/inference that no declared instance owns: a hand
+    # experiment (orca's DFlash2) or an app's. Recorded by name, never touched.
+    - name: List the instance scripts
+      ansible.builtin.find:
+        paths: /etc/inference
+        patterns: "*.sh"
+      register: instance_scripts
+      failed_when: false
 
     # The Beszel agent (roles/monitor_agent): its unit, the name it enrolled
     # with and whether its fingerprint is the one this registration gives it.
@@ -127,14 +161,23 @@
       changed_when: false
       failed_when: false
 
-    - name: Ask the serving unit for its health
-      ansible.builtin.uri:
-        url: "http://127.0.0.1:{{ serving_port }}/health"
-        timeout: 5
-        status_code: [200, 503]
-      register: serving_health
-      failed_when: false
-      when: serving_state.ActiveState | default('') == 'active'
+    # The unit's state and /health answer, by position: instance_health has
+    # one result per instance_show result, skipped where the unit wasn't up.
+    - name: Collect each instance's state
+      ansible.builtin.set_fact:
+        serving_instances: >-
+          {{ serving_instances | default([]) + [{
+               'unit': 'inference@' ~ item.0.item.name,
+               'port': item.0.item.port,
+               'loaded': _state.LoadState | default('') == 'loaded',
+               'enabled': _state.UnitFileState | default(''),
+               'active': _state.ActiveState | default(''),
+               'health': item.1.status | default(none)}] }}
+      loop: "{{ (instance_show.results | default([])) | zip(instance_health.results | default([])) | list }}"
+      loop_control:
+        label: "{{ item.0.item.name }}"
+      vars:
+        _state: "{{ dict(item.0.stdout_lines | default([]) | select('search', '=') | map('split', '=', 1)) }}"
 
     - name: Assemble the record
       ansible.builtin.set_fact:
@@ -152,12 +195,17 @@
           driver: "{{ _driver }}"
           packages: "{{ dict(stack_versions.stdout_lines | default([]) | map('regex_replace', '^(\\S+) ?(.*)$', '\\1\t\\2') | map('split', '\t') | list) }}"
           failed_units: "{{ failed_units.stdout_lines | default([]) | map('split') | map('first') | list }}"
-          serving:
-            unit: "{{ serving_unit }}"
-            loaded: "{{ serving_state.LoadState | default('') == 'loaded' }}"
-            enabled: "{{ serving_state.UnitFileState | default('') }}"
-            active: "{{ serving_state.ActiveState | default('') }}"
-            health: "{{ serving_health.status | default(none) }}"
+          toolkit:
+            path: "{{ nvidia_stack_def.toolkit.path | default(none) if gpu_vendor | default('') == 'nvidia' else none }}"
+            release: >-
+              {{ (nvcc_version.stdout | default('') | regex_search('release ([0-9.]+)', '\\1') or [none]) | first
+                 if nvcc_version.rc | default(1) == 0 else none }}
+          serving: "{{ serving_instances | default([]) }}"
+          unmanaged_scripts: >-
+            {{ instance_scripts.files | default([]) | map(attribute='path') | map('basename')
+               | reject('in', inference_instances | default([]) | map(attribute='name')
+                              | map('regex_replace', '$', '.sh') | list)
+               | sort }}
           monitor_agent:
             installed: "{{ _agent_state.LoadState | default('') == 'loaded' }}"
             active: "{{ _agent_state.ActiveState | default('') }}"
@@ -216,7 +264,17 @@
           - "{{ node_record.driver.tool }}: {{ (node_record.driver.count ~ ' device(s)') if node_record.driver.ok else 'not answering (no driver yet?)' }}"
           - "Held: {{ node_record.held | join(', ') if node_record.held else 'nothing' }}"
           - "Failed units: {{ node_record.failed_units | join(', ') if node_record.failed_units else 'none' }}"
-          - "{{ serving_unit }}: {{ (node_record.serving.active ~ ', health ' ~ (node_record.serving.health | default('-', true))) if node_record.serving.loaded else 'not installed' }}"
+          - >-
+            CUDA toolkit: {{ 'not an NVIDIA node' if gpu_vendor | default('') != 'nvidia'
+               else 'no stack recorded' if node_record.toolkit.path is none
+               else ('release ' ~ node_record.toolkit.release ~ ' at ' ~ node_record.toolkit.path)
+                    if node_record.toolkit.release else ('not found at ' ~ node_record.toolkit.path) }}
+          - >-
+            Instances: {{ node_record.serving | map(attribute='unit') | zip(
+                 node_record.serving | map(attribute='active'),
+                 node_record.serving | map(attribute='health', default='-') | map('default', '-', true))
+               | map('join', ' ') | join('; ') if node_record.serving else 'none declared' }}
+          - "Unmanaged scripts in /etc/inference: {{ node_record.unmanaged_scripts | join(', ') if node_record.unmanaged_scripts else 'none' }}"
           - >-
             beszel-agent: {{ 'not installed' if not _agent.installed else
                (_agent.active ~ ' as "' ~ (_agent.system_name or '?') ~ '", '

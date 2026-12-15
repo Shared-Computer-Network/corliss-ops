@@ -95,10 +95,16 @@ control node from the usual bootstrap.
   2026-12-08 some are registered for admin access only (orca and owl, ADR-0015):
   only `--tags sudo_by_key,admin_accounts` and facts touch them, and a full
   `inference.yml` must never run on them.
+  *(Note 2026-12-15: orca and owl are fully managed now. Each records an
+  NVIDIA stack (`nvidia_stack`) and what it serves (`inference_instances`),
+  and the `nvidia_cuda` and `inference` roles adopt what was built by hand,
+  so a full `inference.yml` is safe on them. `llama_server` is gone.)*
 - Known gaps, each to be closed by making it config: llama.cpp builds from
   HEAD instead of a recorded ref, the GGUF is staged by hand, Secure Boot is a
   firmware setting the driver roles can only check, and the NVIDIA stack takes
-  Debian's current packages. The Intel stack is pinned to Q01's versions
+  Debian's current packages. *(Note 2026-12-15: llama.cpp now builds a pinned
+  release tag, and the NVIDIA stacks are pinned and held like the Intel one.
+  The GGUF and Secure Boot gaps stand.)* The Intel stack is pinned to Q01's versions
   (`gpu_stack_pins`), and the health check fails a node that drifts from them.
 - A removed node keeps its facts history. Removing drops only its config.
 - `inference.yml` now targets `nvidia_nodes`. A node registered before the
