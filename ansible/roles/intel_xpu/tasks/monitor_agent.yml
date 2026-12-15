@@ -1,5 +1,5 @@
 ---
-# GPU usage in Beszel for an Intel Max node. The agent itself is installed by
+# GPU usage and temperatures in Beszel for an Intel Max node. The agent itself is installed by
 # the script CT 100 prints (scn-config nonint print-monitor-agent-install),
 # which owns beszel-agent.service; this adds only a drop-in beside it, so the
 # two never write the same file. Alone: inference.yml --tags monitor_agent.
@@ -12,6 +12,10 @@
 # beszel_gpu_collector (node-config nonint set-gpu-collector) picks, and auto
 # (the default) means intel_gpu_top. See docs/monitoring.md.
 #
+# Temperatures: i915's hwmon has none for this card, so scn-pvc-temps reads
+# them from PMT telemetry every 30 s into a mirror of /sys/class/hwmon, and
+# SYS_SENSORS points the agent at it (see the script's header).
+#
 # Never a collector that polls xpu-smi: frequent polling keeps the card out of
 # idle (about 60 W instead of 36 W), and xpu-smi hangs if the card wedges.
 
@@ -20,6 +24,34 @@
     name: intel-gpu-tools
     state: present
   register: xpu_gpu_tools
+
+- name: Install scn-pvc-temps
+  ansible.builtin.copy:
+    src: scn-pvc-temps
+    dest: /usr/local/sbin/scn-pvc-temps
+    mode: "0755"
+  register: xpu_temps_script
+
+- name: Install the scn-pvc-temps service and timer
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    mode: "0644"
+  loop: [scn-pvc-temps.service, scn-pvc-temps.timer]
+  register: xpu_temps_units
+
+- name: Start the scn-pvc-temps timer
+  ansible.builtin.systemd:
+    name: scn-pvc-temps.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ xpu_temps_units is changed }}"
+
+# So the mirror exists before the agent is restarted onto it; the timer keeps
+# it current from here. Changes only /run.
+- name: Build the sensor mirror now
+  ansible.builtin.command: /usr/local/sbin/scn-pvc-temps
+  changed_when: false
 
 - name: Make the agent's drop-in directory
   ansible.builtin.file:
@@ -33,14 +65,23 @@
 # intel_gpu_top inherits. NoNewPrivileges=true in the unit doesn't block an
 # ambient capability. The unit sets no CapabilityBoundingSet; if it ever does,
 # CAP_PERFMON must be in it.
-- name: Give the agent CAP_PERFMON, and its collector
+#
+# SYS_SENSORS moves where the agent reads every temperature, so the agent
+# wants scn-pvc-temps to have built the mirror before it starts: a mirror
+# that isn't there would leave it with no temperatures at all.
+- name: Give the agent CAP_PERFMON, its collector and the sensor mirror
   ansible.builtin.copy:
     dest: /etc/systemd/system/beszel-agent.service.d/intel-gpu.conf
     mode: "0644"
     content: |
       # Managed by corliss-ops (roles/intel_xpu/tasks/monitor_agent.yml)
+      [Unit]
+      Wants=scn-pvc-temps.service
+      After=scn-pvc-temps.service
+
       [Service]
       AmbientCapabilities=CAP_PERFMON
+      Environment=SYS_SENSORS=/run/scn-sensors
       {% if beszel_gpu_collector != 'auto' %}
       Environment=GPU_COLLECTOR={{ beszel_gpu_collector }}
       {% endif %}

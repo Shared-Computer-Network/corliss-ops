@@ -1,0 +1,15 @@
+# Managed by corliss-ops (roles/intel_xpu).
+[Unit]
+Description=SCN: Max 1100 temperatures from PMT telemetry for the Beszel agent
+ConditionPathExists=/usr/local/sbin/scn-pvc-temps
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/scn-pvc-temps
+# A read that hangs (a wedged card) is killed, and the card's sensors go, so
+# Beszel shows a gap rather than the last value.
+TimeoutStartSec=20
+ExecStopPost=/bin/sh -c '[ "$SERVICE_RESULT" = success ] || exec /usr/local/sbin/scn-pvc-temps --drop-gpu'
+# It runs every 30 s: only warnings reach the journal, not each start and finish.
+LogLevelMax=warning
+SyslogLevel=warning
