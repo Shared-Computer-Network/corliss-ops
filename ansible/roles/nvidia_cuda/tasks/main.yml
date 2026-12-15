@@ -40,13 +40,15 @@
   register: nvidia_components
 
 # NVIDIA's keyring package writes its repository's sources entry and key.
-# Checksummed: it decides which repository root trusts.
+# Checksummed: it decides which repository root trusts. Downloaded even in
+# --check (it only lands in apt's cache), so the install below can be judged.
 - name: Download NVIDIA's repository keyring
   ansible.builtin.get_url:
     url: "{{ _stack.repo_keyring_url }}"
     dest: /var/cache/apt/archives/{{ _stack.repo_keyring_url | basename }}
     checksum: "sha256:{{ _stack.repo_keyring_sha256 }}"
     mode: "0644"
+  check_mode: false
   when: _stack.repo_keyring_url is defined
 
 - name: Install NVIDIA's repository keyring
