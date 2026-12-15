@@ -12,6 +12,7 @@ monitor](../monitoring.md).
 - **Source:** [`ansible/roles/monitor_agent/`](../../ansible/roles/monitor_agent/)
 - **Applied by:** [`monitor-agent.yml`](../../ansible/monitor-agent.yml) (`hosts: service_containers:control_node`), which [`provision.yml`](../../ansible/provision.yml) imports after the hub's play. `scn-config`'s **Monitoring Agents** runs it on its own
 - **Target:** CT 100 (in place) and every service CT, over SSH. The Proxmox host and the inference nodes get the same agent from [`ansible/files/install-monitor-agent.sh`](../../ansible/files/install-monitor-agent.sh) (below)
+- **Intel Max nodes:** the [`intel_xpu`](intel_xpu.md) role adds a drop-in to this unit for GPU usage (`CAP_PERFMON`, `intel-gpu-tools`); see [Intel Max 1100 nodes](../monitoring.md#intel-max-1100-nodes)
 - **Tracking:** [zai-ops#3](https://github.com/Z-Space-Society/zai-ops/issues/3), steps 3 and 6 of six
 
 ## Purpose

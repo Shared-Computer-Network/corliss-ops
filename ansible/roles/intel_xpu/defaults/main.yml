@@ -57,5 +57,12 @@ xpu_held_packages:
   - libze-dev
   - libigc-dev
 
+# Which Beszel collector reads the cards. Per-node config: set with
+# `node-config nonint set-gpu-collector <node> <auto|intel_gpu_top|intel_sysfs>`.
+# On a Max 1100 under i915 intel_gpu_top gives usage and no power, intel_sysfs
+# power and no usage, and Beszel 0.21.2 runs only one. auto leaves
+# GPU_COLLECTOR unset, which picks intel_gpu_top.
+beszel_gpu_collector: auto
+
 # A VM boots in well under a minute; a cold bare-metal QuadBox takes longer.
 xpu_reboot_timeout: 900
