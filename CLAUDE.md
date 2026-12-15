@@ -209,12 +209,21 @@ out and update the docs.
   `node-health.yml` judges that record against the config (GPU count, driver,
   failed units, serving, the monitoring agent's enrolled name). The one
   manual step per node is pasting `node-config nonint print-node-prep`.
-  Production nodes (salmon, orca, GX10, picard) stay hand-built for now.
-  orca and owl are registered for admin access and monitoring only: they
-  get admins through `--tags sudo_by_key,admin_accounts` and the Beszel agent
-  through `--tags monitor_agent` (`node-config nonint apply-monitor-agent`,
-  named nodes only), and never a full `inference.yml` (always `--limit`);
-  node work is proven on Q02. Every node gets the agent from the
+  Some production nodes (salmon, GX10, picard) stay hand-built for now. orca
+  and owl are fully managed (2026-12-15): an NVIDIA node records its stack
+  (`nvidia_stack`: `current`, or `pascal` for cards CUDA 13 dropped; pins in
+  `group_vars/nvidia_nodes.yml`), and `nvidia_cuda` then `inference` give it
+  a standard base, adopting a hand build rather than replacing it: driver,
+  toolkit, llama.cpp at a pinned tag, the `inference@` unit template, the
+  `inference` user and `ai` group. **The models are run by hand:** each
+  `/etc/inference/<name>.sh` is written by a person, and nothing here writes,
+  starts or restarts one (a central instance config is a later design, not a
+  list of flags). `nvidia_cuda` refuses an install
+  whose apt simulation removes a package, and only a driver change reboots.
+  Run a node's roles by tag with `--check` first; a hand-run `inference.yml`
+  still takes `--limit`. Each node's llama.cpp API key is kept on CT 100
+  (`/root/.zai-secrets/inference_key_<node>`), adopted from the node, never
+  regenerated. Every node gets the agent from the
   `monitor_agent` role, last in each node play; the printed install script
   is gone, and `install-monitor-agent.sh` serves only the Proxmox host. Kept apart from scn-config because it manages
   machines over SSH rather than containers over the API. See ADR-0014.

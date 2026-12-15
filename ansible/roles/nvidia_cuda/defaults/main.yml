@@ -1,12 +1,9 @@
 ---
-# NVIDIA driver + CUDA toolkit packages (Debian Trixie repos). Pinned as a list
-# so a node with different needs can override without touching the tasks.
-# nvidia-cuda-toolkit-gcc is load-bearing: it bridges the Trixie GCC 14 / nvcc
-# 12.4 version mismatch that otherwise breaks the CUDA build.
-nvidia_packages:
-  - nvidia-driver
-  - nvidia-cuda-toolkit
-  - nvidia-cuda-toolkit-gcc
+# The driver and toolkit come from the node's stack (nvidia_stack, one of
+# nvidia_stacks in group_vars/nvidia_nodes.yml); nothing about them is set here.
 
-# Seconds to wait for the host to come back after the post-install reboot.
+# Seconds to wait for the host to come back after a driver reboot.
 nvidia_reboot_timeout: 300
+
+# Where a runfile toolkit is downloaded before it is installed, then deleted.
+nvidia_runfile_dir: /var/tmp

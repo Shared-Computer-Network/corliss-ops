@@ -23,14 +23,19 @@
 #                                                   #   (intel_gpu_top, usage), or
 #                                                   #   intel_sysfs (power); applied by
 #                                                   #   apply-monitor-agent
+#   node-config nonint set-gpu-stack orca current   # an NVIDIA node's driver and CUDA
+#                                                   #   stack: current, or pascal for
+#                                                   #   cards CUDA 13 dropped; applied
+#                                                   #   by inference.yml --tags nvidia_cuda
 #   node-config nonint configure-vm q02a 201        # record the node's VMID on this
 #                                                   #   Proxmox host, then configure the
 #                                                   #   VM (guest agent, model share); VMID optional
 #                                                   #   once recorded. Never restarts it
 #   node-config nonint apply-admins [node...]       # the Proxmox host's admins on the
-#                                                   #   nodes, all or some: accounts,
-#                                                   #   keys, sudo by key; removed
-#                                                   #   admins lose sudo and login
+#                                                   #   nodes, all or some: password
+#                                                   #   SSH off, accounts, keys, sudo
+#                                                   #   by key; removed admins lose
+#                                                   #   sudo and login; --check first
 #   node-config nonint apply-monitor-agent mink     # install or update the Beszel
 #                                                   #   agent on named nodes, alone
 #                                                   #   (inference.yml --tags
@@ -97,8 +102,9 @@ usage: node-config
        node-config nonint health [node...]
        node-config nonint set-power-limit <name> <watts>
        node-config nonint set-gpu-collector <name> <auto|intel_gpu_top|intel_sysfs>
+       node-config nonint set-gpu-stack <name> <current|pascal>
        node-config nonint configure-vm <name> [vmid]
-       node-config nonint apply-admins [node...]
+       node-config nonint apply-admins [--check] [node...]
        node-config nonint apply-monitor-agent [--check] <node>...
        node-config nonint drop-shared <node>...
        node-config nonint remove <name>
@@ -312,6 +318,21 @@ nonint_set_gpu_collector() {
   echo "node-config: $1 records collector $2; node-config nonint apply-monitor-agent $1 applies it."
 }
 
+# Which driver and CUDA stack an NVIDIA node runs follows from its cards, and
+# is a choice about that machine. The stacks are group_vars/nvidia_nodes.yml;
+# enroll checks the name against them.
+nonint_set_gpu_stack() {
+  [ $# -eq 2 ] || die "usage: node-config nonint set-gpu-stack <name> <current|pascal>"
+  local i
+  valid_name "$1" || die "$1: a node name is lowercase letters, digits and hyphens"
+  valid_name "$2" || die "$2: a stack name is lowercase letters, digits and hyphens"
+  load_nodes
+  i="$(node_index "$1")" || die "$1 is not registered"
+  [ "${N_VENDOR[$i]}" = nvidia ] || die "$1 is ${N_VENDOR[$i]}; the GPU stack applies to NVIDIA nodes"
+  ansible-playbook enroll-inference-node.yml -e "node=$1" -e "nvidia_stack=$2"
+  echo "node-config: $1 records stack $2; inference.yml --limit $1 --tags nvidia_cuda --check shows what it would change."
+}
+
 # A VM's settings are one playbook, so a new one is a task there, not a new
 # command here. The VMID is recorded first, so later runs need only the name.
 nonint_configure_vm() {
@@ -332,16 +353,21 @@ nonint_configure_vm() {
 
 # The admins come from the Proxmox host: host-config publishes them into
 # $ADMINS_LIST, and tasks/admin_accounts.yml checks that file before it reads
-# it. sudo_by_key runs too, so a node that never had it set up gets it first.
+# it. sudo_by_key runs too, so a node that never had it set up gets it first,
+# and sshd_keys_only, so no node keeps password logins once its admins have
+# keys. --check shows the changes and makes none.
 nonint_apply_admins() {
+  local check=()
+  [ "${1:-}" = --check ] && { check=(--check --diff); shift; }
   [ -r "$ADMINS_LIST" ] \
     || die "no admins have been published here yet. On the Proxmox host, as root: host-config nonint publish-admins"
   echo "node-config: $(head -n 1 "$ADMINS_LIST" | sed 's/^# //')"
+  local tags=sshd_keys_only,sudo_by_key,admin_accounts
   if [ $# -gt 0 ]; then
     local IFS=,
-    ansible-playbook inference.yml --tags sudo_by_key,admin_accounts --limit "$*"
+    ansible-playbook inference.yml --tags "$tags" --limit "$*" "${check[@]}"
   else
-    ansible-playbook inference.yml --tags sudo_by_key,admin_accounts
+    ansible-playbook inference.yml --tags "$tags" "${check[@]}"
   fi
 }
 
@@ -526,7 +552,8 @@ published them:
 
 Each gets an account (no password), their keys for login, and sudo by
 key. An admin removed on the host loses sudo and login on the nodes;
-their account is kept. Accounts not made here are reported, not changed."
+their account is kept. Accounts not made here are reported, not changed.
+Password SSH logins are turned off on every node."
   whiptail --backtitle "$BACKTITLE" --title "Admin Access" \
     --yes-button Apply --no-button Back \
     --yesno "$text" "$(box_height "$text" 7)" "$WT_WIDTH" || return 0
@@ -646,6 +673,7 @@ case "${1:-}" in
       health) shift; nonint_health "$@" ;;
       set-power-limit) shift; nonint_set_power_limit "$@" ;;
       set-gpu-collector) shift; nonint_set_gpu_collector "$@" ;;
+      set-gpu-stack) shift; nonint_set_gpu_stack "$@" ;;
       configure-vm) shift; nonint_configure_vm "$@" ;;
       apply-admins) shift; nonint_apply_admins "$@" ;;
       apply-monitor-agent) shift; nonint_apply_monitor_agent "$@" ;;

@@ -1,0 +1,67 @@
+---
+# The NVIDIA driver and CUDA toolkit an NVIDIA node runs, as named stacks
+# (roles/nvidia_cuda). Each node records which one in its inventory entry
+# (nvidia_stack, set with node-config nonint set-gpu-stack <node> <stack>);
+# the stacks themselves, with their exact versions, are blueprint and live
+# here. Moving a stack to a newer build is a deliberate change here, tried on
+# one node first, never an apt upgrade: the pins are installed at exactly
+# these versions and held.
+#
+# Two stacks because NVIDIA split its cards. CUDA 13 dropped Maxwell, Pascal
+# and Volta, and the 580 driver branch is the last that drives them; NVIDIA's
+# debian13 repository carries neither 580 nor the 12.9 toolkit. So:
+#
+#   current  Turing and newer (orca's 3090s): NVIDIA's debian13 repository,
+#            its open kernel modules, held on one driver release by NVIDIA's
+#            own nvidia-driver-pinning package, and CUDA 13.
+#   pascal   Pascal (owl's 1080 Ti, salmon): Debian's own proprietary driver,
+#            and CUDA 12.9.1, the last toolkit for these cards, from NVIDIA's
+#            runfile (toolkit only), since no Debian 13 repository has it.
+#
+# Read from orca and owl on 2026-12-15: both already run these drivers, and
+# owl this toolkit; orca moves from 13.3 to 13.5. See docs/roles/nvidia_cuda.md.
+nvidia_stacks:
+  current:
+    # NVIDIA's keyring package writes the repository's sources entry and key.
+    repo_keyring_url: https://developer.download.nvidia.com/compute/cuda/repos/debian13/x86_64/cuda-keyring_1.1-1_all.deb
+    repo_keyring_sha256: d0d4ef986a44400f9db33c600ef33a985175e7cc63d805a10e1839c7a1e78f5f
+    driver:
+      nvidia-open: "620.70.10-1"
+      cuda-drivers: "620.70.10-1"
+    # NVIDIA's pinning package holds the driver on this release (an apt
+    # preferences file), so nothing more to hold. Installed on its own: it
+    # changes no module, so it never reboots the node.
+    pin_packages:
+      nvidia-driver-pinning-620.70.10: "620.70.10-1"
+    hold: []
+    toolkit:
+      version: "13.5"
+      path: /usr/local/cuda-13.5
+      packages:
+        cuda-toolkit-13-5: "13.5.1-1"
+    # FlashAttention kernels for every KV cache quantisation (orca runs a q8_0 cache).
+    llama_cmake_flags: ["-DGGML_CUDA_FA_ALL_QUANTS=ON"]
+
+  pascal:
+    driver:
+      nvidia-driver: "550.163.01-2"
+      nvidia-kernel-dkms: "550.163.01-2"
+    hold: [nvidia-driver, nvidia-kernel-dkms]
+    toolkit:
+      version: "12.9"
+      path: /usr/local/cuda-12.9
+      packages: {}
+      runfile_url: https://developer.download.nvidia.com/compute/cuda/12.9.1/local_installers/cuda_12.9.1_575.57.08_linux.run
+      # NVIDIA publishes MD5 only (12.9.1/docs/sidebar/md5sum.txt:
+      # a52d6c204bd4268627dfdab8bfeeb0d1); this is the SHA-256 of the file
+      # owl installed from, whose MD5 matches NVIDIA's (checked 2026-12-15).
+      runfile_sha256: 0f6d806ddd87230d2adbe8a6006a9d20144fdbda9de2d6acc677daa5d036417a
+      # The "cuda" version in <path>/version.json once it is installed.
+      runfile_version: "12.9.20250531"
+    # Pascal has no tensor cores, so the MMQ kernels beat cuBLAS on every quant.
+    llama_cmake_flags: ["-DGGML_CUDA_FORCE_MMQ=ON"]
+
+# The node's stack, and what node-facts.yml and node-health.yml check against
+# (the same keys the Intel group sets in intel_xpu_nodes.yml).
+nvidia_stack_def: "{{ nvidia_stacks[nvidia_stack] if nvidia_stack is defined else {} }}"
+gpu_stack_pins: "{{ (nvidia_stack_def.driver | default({})) | combine(nvidia_stack_def.pin_packages | default({}), nvidia_stack_def.toolkit.packages | default({})) }}"

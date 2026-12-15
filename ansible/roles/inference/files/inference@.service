@@ -1,0 +1,54 @@
+# Managed by corliss-ops (roles/inference). One template for every llama.cpp
+# instance on the node, regardless of GPU backend. The backend, model, port and
+# flags live in /etc/inference/<name>.sh, written by hand; this unit only
+# provides the sandbox and lifecycle.
+#
+#   systemctl status inference@qwen38-27b
+#   journalctl -u inference@qwen38-27b -f
+#
+# Conventions:
+#   /etc/inference/<name>.sh       exec script, root:ai 0755
+#   /etc/inference/llamacpp.key    the node's API key, root:inference 0640 (--api-key-file)
+#   /srv/ai-models/                model store, read-only to the service
+#   /var/lib/inference/<name>/     per-instance HOME + state
+
+[Unit]
+Description=llama.cpp inference: %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=inference
+Group=inference
+# render: /dev/dri/renderD* (SYCL/Level Zero). video: /dev/nvidia* on some distros; harmless otherwise.
+SupplementaryGroups=video render
+ExecStart=/etc/inference/%i.sh
+Restart=on-failure
+RestartSec=5
+
+# Per-instance writable state and HOME, isolated by instance name.
+StateDirectory=inference/%i
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/inference/%i
+# GPU numbering as nvidia-smi shows it, so CUDA_VISIBLE_DEVICES and
+# --tensor-split mean the same cards on every run. Harmless with one GPU.
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+
+# --mlock on CUDA hosts.
+LimitMEMLOCK=infinity
+
+# Sandbox. /opt and /etc are readable under strict; only StateDirectory and
+# PrivateTmp are writable.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/srv/ai-models
+RestrictSUIDSGID=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+# No PrivateDevices=true: it hides /dev/nvidia* and /dev/dri/*, which breaks every backend.
+
+[Install]
+WantedBy=multi-user.target

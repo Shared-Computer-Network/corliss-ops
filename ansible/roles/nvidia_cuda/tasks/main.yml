@@ -1,41 +1,84 @@
 ---
-# NVIDIA driver + CUDA toolkit for a bare-metal inference node (Debian 13/Trixie).
+# The NVIDIA driver and CUDA toolkit of the node's stack (nvidia_stack, one of
+# nvidia_stacks in group_vars/nvidia_nodes.yml), installed at exactly the
+# pinned versions and held. See docs/roles/nvidia_cuda.md.
+#
+# Production nodes run these, so two rules hold throughout:
+#   - Before any install, apt simulates it, and the run stops if apt would
+#     remove a package. Installing Debian's toolkit on orca would have quietly
+#     removed NVIDIA's CUDA driver packages; that can never happen silently.
+#   - Only a driver or kernel headers change reboots. A toolkit change never
+#     does: it sits beside the driver and is picked up by the next build.
 #
 # PRE-REQUISITE (manual, cannot be automated): Secure Boot must be disabled in
-# BIOS first — unsigned NVIDIA kernel modules won't load otherwise. The first
-# task asserts this so a misconfigured node fails fast with a clear message
-# instead of rebooting into a driver that silently never loads.
+# BIOS first, since unsigned NVIDIA kernel modules won't load otherwise.
 
-# Trixie's minimal install enables only `main non-free-firmware`; the NVIDIA
-# packages live in contrib/non-free. replace is idempotent — re-runs are no-ops.
+- name: Require a stack for this node
+  ansible.builtin.assert:
+    that:
+      - nvidia_stack is defined
+      - nvidia_stack in nvidia_stacks
+    fail_msg: >-
+      {{ inventory_hostname }} records no NVIDIA stack (or an unknown one:
+      {{ nvidia_stack | default('none') }}). Record one first:
+      node-config nonint set-gpu-stack {{ inventory_hostname }} <{{ nvidia_stacks.keys() | join('|') }}>
+    quiet: true
+
+- name: Note the stack
+  ansible.builtin.set_fact:
+    _stack: "{{ nvidia_stacks[nvidia_stack] }}"
+
+# --- Repositories ------------------------------------------------------------------
+
+# Trixie's minimal install enables only `main non-free-firmware`; Debian's
+# NVIDIA packages live in contrib/non-free. A no-op where they are enabled.
 - name: Enable contrib and non-free APT components
   ansible.builtin.replace:
     path: /etc/apt/sources.list
-    regexp: ' main non-free-firmware'
+    regexp: ' main non-free-firmware$'
     replace: ' main contrib non-free non-free-firmware'
+  register: nvidia_components
+
+# NVIDIA's keyring package writes its repository's sources entry and key.
+# Checksummed: it decides which repository root trusts. Downloaded even in
+# --check (it only lands in apt's cache), so the install below can be judged.
+- name: Download NVIDIA's repository keyring
+  ansible.builtin.get_url:
+    url: "{{ _stack.repo_keyring_url }}"
+    dest: /var/cache/apt/archives/{{ _stack.repo_keyring_url | basename }}
+    checksum: "sha256:{{ _stack.repo_keyring_sha256 }}"
+    mode: "0644"
+  check_mode: false
+  when: _stack.repo_keyring_url is defined
+
+- name: Install NVIDIA's repository keyring
+  ansible.builtin.apt:
+    deb: /var/cache/apt/archives/{{ _stack.repo_keyring_url | basename }}
+  register: nvidia_keyring
+  when: _stack.repo_keyring_url is defined
 
 - name: Update the APT cache
   ansible.builtin.apt:
     update_cache: true
+    cache_valid_time: "{{ 0 if (nvidia_components is changed or nvidia_keyring is changed) else 3600 }}"
 
-# Trixie's minimal install ships without curl; install it as a base utility for
-# ad-hoc fetches on the node (e.g. pulling GitHub keys when adding a user by hand).
-- name: Install base utilities (curl)
+# --- Secure Boot -------------------------------------------------------------------
+
+# Trixie's minimal install ships without curl; handy for ad-hoc fetches on the
+# node. mokutil reads the Secure Boot state.
+- name: Install curl and mokutil
   ansible.builtin.apt:
-    name: curl
+    name: [curl, mokutil]
     state: present
 
-# mokutil reports the Secure Boot state; it's in main, so install before the check.
-- name: Install mokutil (to read the Secure Boot state)
-  ansible.builtin.apt:
-    name: mokutil
-    state: present
-
+# Read-only, so it runs in --check too: a dry run that skips it would pass
+# a node the real run then fails.
 - name: Read the Secure Boot state
   ansible.builtin.command: mokutil --sb-state
   register: secure_boot
   changed_when: false
   failed_when: false
+  check_mode: false
 
 - name: Fail if Secure Boot is enabled
   ansible.builtin.assert:
@@ -47,38 +90,132 @@
       Standard mode) before installing the NVIDIA driver, then re-run.
     success_msg: "Secure Boot is off — safe to build the NVIDIA module."
 
-# The metapackage, not the running kernel's headers: it follows linux-image-amd64,
-# so DKMS builds the module for every kernel apt installs, including one
-# installed but not yet booted. Headers for only the running kernel left q02b
-# rebooting into 6.12.118 with a module built for 117 alone. New headers mean a
-# new build, so they reboot too.
-- name: Install kernel headers (DKMS needs these to build the NVIDIA module)
+# --- Guard -------------------------------------------------------------------------
+
+# Everything this role installs from apt, at its pinned version: the driver,
+# the kernel headers metapackage and the toolkit's packages.
+- name: List the stack's packages
+  ansible.builtin.set_fact:
+    _driver_pkgs: "{{ ['linux-headers-amd64'] + (_stack.driver | dict2items | map(attribute='key') | zip(_stack.driver.values()) | map('join', '=') | list) }}"
+    _pin_pkgs: "{{ (_stack.pin_packages | default({})) | dict2items | map(attribute='key') | zip((_stack.pin_packages | default({})).values()) | map('join', '=') | list }}"
+    _toolkit_pkgs: "{{ _stack.toolkit.packages | dict2items | map(attribute='key') | zip(_stack.toolkit.packages.values()) | map('join', '=') | list }}"
+
+# apt-get -s only simulates, as root so it reads the same state the install
+# will. A Remv line means apt would take something out to make room: stop and
+# say what, rather than find out on a production node.
+- name: Simulate the install
+  ansible.builtin.command:
+    argv: "{{ ['apt-get', '-s', '-o', 'Dpkg::Options::=--force-confold', 'install'] + _driver_pkgs + _pin_pkgs + _toolkit_pkgs }}"
+  register: nvidia_simulate
+  changed_when: false
+  check_mode: false
+
+- name: Refuse an install that would remove packages
+  ansible.builtin.assert:
+    that: _removals | length == 0
+    fail_msg: >-
+      Installing the {{ nvidia_stack }} stack would REMOVE: {{ _removals | join(', ') }}.
+      Nothing was changed. This node's driver or toolkit came from somewhere
+      the stack doesn't expect; see docs/roles/nvidia_cuda.md before going on.
+    quiet: true
+  vars:
+    _removals: "{{ nvidia_simulate.stdout_lines | select('match', '^Remv ') | map('regex_replace', '^Remv (\\S+).*$', '\\1') | list }}"
+
+# --- Driver ------------------------------------------------------------------------
+
+# The headers metapackage, not the running kernel's headers: it follows
+# linux-image-amd64, so DKMS builds the module for every kernel apt installs,
+# including one installed but not yet booted. New headers mean a new build,
+# so they reboot too.
+- name: Install the driver and kernel headers
   ansible.builtin.apt:
-    name: linux-headers-amd64
+    name: "{{ _driver_pkgs }}"
     state: present
   notify: reboot
 
-- name: Install the NVIDIA driver and CUDA toolkit
+# The driver's pin, where the stack holds it with a package: no module
+# changes, so no reboot.
+- name: Install the driver's pinning package
   ansible.builtin.apt:
-    name: "{{ nvidia_packages }}"
+    name: "{{ _pin_pkgs }}"
     state: present
-  notify: reboot
+  when: _pin_pkgs | length > 0
 
-# The reboot can't wait until end-of-play: later tasks (and the llama_server
-# role) need the freshly-built module loaded. Flush now, then wait for the host.
-- name: Reboot now if the driver was just installed
+- name: Hold the driver
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: "{{ _stack.hold }}"
+
+# The reboot can't wait until end-of-play: the build in the inference role
+# needs the module loaded. Flush now, then wait for the host.
+- name: Reboot now if the driver changed
   ansible.builtin.meta: flush_handlers
 
-- name: Wait for the host to come back after reboot
-  ansible.builtin.wait_for_connection:
-    delay: 30
-    timeout: "{{ nvidia_reboot_timeout }}"
-
 - name: Verify the NVIDIA driver loaded
-  ansible.builtin.command: nvidia-smi
+  ansible.builtin.command: nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
   register: nvidia_smi
   changed_when: false
+  check_mode: false
 
-- name: Show nvidia-smi output
+- name: Show the GPUs
   ansible.builtin.debug:
     var: nvidia_smi.stdout_lines
+
+# --- Toolkit -----------------------------------------------------------------------
+
+# From apt where the stack's repository has it. Installed beside any older
+# toolkit, which stays; the build names this one's path.
+- name: Install the CUDA toolkit
+  ansible.builtin.apt:
+    name: "{{ _toolkit_pkgs }}"
+    state: present
+  when: _toolkit_pkgs | length > 0
+
+# From NVIDIA's runfile where no apt repository has it (pascal): toolkit only,
+# never its bundled driver. Skipped when the toolkit is already that release.
+- name: Read the installed runfile toolkit's version
+  ansible.builtin.slurp:
+    src: "{{ _stack.toolkit.path }}/version.json"
+  register: nvidia_toolkit_version
+  failed_when: false
+  when: _stack.toolkit.runfile_url is defined
+
+- name: Install the CUDA toolkit from NVIDIA's runfile
+  when:
+    - _stack.toolkit.runfile_url is defined
+    - ((nvidia_toolkit_version.content | default('e30=') | b64decode | from_json).cuda | default({})).version | default('') != _stack.toolkit.runfile_version
+  block:
+    - name: Download the toolkit runfile
+      ansible.builtin.get_url:
+        url: "{{ _stack.toolkit.runfile_url }}"
+        dest: "{{ nvidia_runfile_dir }}/{{ _stack.toolkit.runfile_url | basename }}"
+        checksum: "sha256:{{ _stack.toolkit.runfile_sha256 }}"
+        mode: "0755"
+
+    - name: Install the toolkit only
+      ansible.builtin.command:
+        argv:
+          - sh
+          - "{{ nvidia_runfile_dir }}/{{ _stack.toolkit.runfile_url | basename }}"
+          - --silent
+          - --toolkit
+          - "--toolkitpath={{ _stack.toolkit.path }}"
+          - --no-man-page
+          - --override
+
+    - name: Delete the runfile
+      ansible.builtin.file:
+        path: "{{ nvidia_runfile_dir }}/{{ _stack.toolkit.runfile_url | basename }}"
+        state: absent
+
+- name: Verify the toolkit
+  ansible.builtin.command: "{{ _stack.toolkit.path }}/bin/nvcc --version"
+  register: nvidia_nvcc
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Show the toolkit
+  ansible.builtin.debug:
+    msg: "{{ (nvidia_nvcc.stdout_lines | default(['no nvcc at ' ~ _stack.toolkit.path]))[-2:] }}"

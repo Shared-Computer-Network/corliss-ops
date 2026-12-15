@@ -18,11 +18,10 @@
 # Registering again with a different vendor moves it. gpu_count is what the
 # health check expects to see.
 #
-# Serving vars are optional; omit them to take the llama_server role defaults,
-# or pass them here (JSON form is easiest for lists), e.g.:
-#   -e '{"node":"q02b","address":"192.168.6.82","gpu_vendor":"nvidia",
-#        "llama_model_file":"Apertus-8B-Instruct-2509-Q5_K_M.gguf",
-#        "llama_extra_args":["--jinja","--tensor-split","1,1"]}'
+# nvidia_stack names the NVIDIA node's driver and CUDA stack, one of
+# nvidia_stacks in group_vars/nvidia_nodes.yml (current, or pascal for cards
+# CUDA 13 dropped). (node-config nonint set-gpu-stack orca current.)
+#
 # Registering again merges into the existing entry, so a key not passed keeps
 # its recorded value. For a node already recorded, the address and vendor may
 # be left out too, so one setting can change on its own:
@@ -102,8 +101,29 @@
         quiet: true
       when: node_state == 'present'
 
+    # This play runs on localhost, outside nvidia_nodes, so the stack names
+    # are read from the group's file, under their own name.
+    - name: Require a known NVIDIA stack
+      when: node_state == 'present' and nvidia_stack is defined
+      block:
+        - name: Read the NVIDIA stacks
+          ansible.builtin.include_vars:
+            file: "{{ playbook_dir }}/group_vars/nvidia_nodes.yml"
+            name: nvidia_group
+
+        - name: Check the stack and the vendor
+          ansible.builtin.assert:
+            that:
+              - node_vendor == 'nvidia'
+              - nvidia_stack in nvidia_group.nvidia_stacks
+            fail_msg: >-
+              nvidia_stack is for an NVIDIA node and is one of
+              {{ nvidia_group.nvidia_stacks.keys() | join(', ') }}; got
+              '{{ nvidia_stack }}' for a {{ node_vendor }} node.
+            quiet: true
+
     # Only keys the operator supplied change, so a value not passed keeps what
-    # was recorded, and unset serving vars fall through to the role defaults.
+    # was recorded.
     - name: Assemble the node's entry
       ansible.builtin.set_fact:
         node_entry: >-
@@ -113,9 +133,7 @@
                        'ansible_user': prior_entry.ansible_user | default('ansible'),
                        'gpu_vendor': node_vendor})
             | combine({'gpu_count': gpu_count | int} if gpu_count is defined else {})
-            | combine({'llama_model_file': llama_model_file} if llama_model_file is defined else {})
-            | combine({'llama_port': llama_port | int} if llama_port is defined else {})
-            | combine({'llama_extra_args': llama_extra_args} if llama_extra_args is defined else {})
+            | combine({'nvidia_stack': nvidia_stack} if nvidia_stack is defined else {})
             | combine({'xpu_power_limit': xpu_power_limit | int} if xpu_power_limit is defined else {})
             | combine({'vmid': vmid | int} if vmid is defined else {})
             | combine({'beszel_gpu_collector': beszel_gpu_collector} if beszel_gpu_collector is defined else {})
