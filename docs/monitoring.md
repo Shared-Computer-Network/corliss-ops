@@ -203,7 +203,7 @@ keeps the card fully busy reads about **25%**, not 100%.
 | `xpu0_hbm` | The hottest memory (HBM) stack. Level Zero Sysman reports this value as the memory temperature. |
 
 The i915 driver reports energy only, not temperatures. So `scn-pvc-temps`
-reads them every 30 s from the card's PMT telemetry
+reads them every 10 s from the card's PMT telemetry
 (`/sys/class/intel_pmt/telem*/telem`): the same place Intel's Level Zero
 Sysman, and so `xpu-smi`, reads them on this card. Beszel reads temperatures
 from `/sys/class/hwmon`, so the script writes them into a copy of that,
@@ -215,11 +215,19 @@ GPU.
 If the card stops answering, its `xpu0_*` sensors disappear, rather than
 showing an old value. They come back on the next good read.
 
+They read a few degrees under a one-off `xpu-smi stats`. On idle mink, `xpu-smi`
+said core 38 °C and memory 35 °C, while `gt`, `tile` and `hbm` said 33, 35 and 33.
+Part of the gap is timing: the mirror can be up to 10 s old, and `xpu-smi`
+wakes the card as it reads. Use them for trends and alerts, and `xpu-smi` when
+a degree matters.
+
 Nothing here polls `xpu-smi`. Polling it every few seconds keeps the card out
 of idle (about 60 W instead of 30 to 36 W), and it can hang if the card wedges.
 Two things do run all the time, and neither keeps the card awake: `intel_gpu_top`
-at Beszel's 3.3 s (the card idled at 28 W on mink), and the PMT read every 30 s,
-which is a plain file read.
+at Beszel's 3.3 s (the card idled at 28 W on mink), and the PMT read every 10 s,
+which is a plain file read. The agent reads temperatures only when the hub asks,
+about once a minute, so a shorter interval makes the values fresher, not the
+chart finer.
 
 What the play changes on the node (`roles/intel_xpu/tasks/monitor_agent.yml`):
 
@@ -230,11 +238,38 @@ What the play changes on the node (`roles/intel_xpu/tasks/monitor_agent.yml`):
   crashes. The drop-in also sets `SYS_SENSORS=/run/scn-sensors`, starts the
   agent after `scn-pvc-temps`, and sets `GPU_COLLECTOR` when the collector
   isn't `auto`.
-- It installs `scn-pvc-temps` (in `/usr/local/sbin`) and its 30 s timer.
+- It installs `scn-pvc-temps` (in `/usr/local/sbin`) and its 10 s timer.
 - It restarts the agent, only when the package or the drop-in changed.
 
 It leaves the agent's own unit alone, so reinstalling the agent from the
 printed script keeps the drop-in.
+
+What this costs, knowingly:
+
+- **The agent can read performance counters system-wide.** `CAP_PERFMON` opens
+  `perf_event_open` for the whole machine, not only the GPU's counters:
+  profiling of other processes and the kernel. That's the view Ubuntu's
+  `perf_event_paranoid=4` closes, and part of what keeps the kernel's
+  address layout hidden. Every process the agent starts inherits it. The agent
+  talks to the hub over the network, so a flaw in it would hand an attacker
+  that view (not root). The narrower grants don't work: a file capability on
+  `intel_gpu_top` alone is ignored under the agent's `NoNewPrivileges=true`,
+  and lowering `perf_event_paranoid` opens the counters to every user. If
+  GPU usage isn't worth it on a node, `set-gpu-collector <node> intel_sysfs`
+  doesn't need it, but the drop-in still grants it today.
+- **All of the node's temperatures depend on `scn-pvc-temps`,** not only the
+  GPU's: the agent reads CPU and NVMe sensors through the same mirror. If the
+  timer is disabled or the script removed, the mirror is empty after the next
+  reboot and the node shows no temperatures at all. To take it out, delete the
+  drop-in's `SYS_SENSORS` line too.
+- **The telemetry layout is Intel's, read by offset.** A firmware or driver
+  update that changes it should come with a new GUID. The script then finds
+  no card and the `xpu0_*` sensors are just missing, with no alert. Values
+  outside 1 to 149 °C are dropped, so a layout change shows up as missing data
+  rather than wrong numbers.
+- **`scn-pvc-temps` runs as root every 10 s**, because the telemetry is
+  root-only. Its unit drops every capability, has no network, and can write
+  only `/run/scn-sensors`.
 
 ## Removing a machine
 

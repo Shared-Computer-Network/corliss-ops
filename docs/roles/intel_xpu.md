@@ -52,7 +52,7 @@ only re-verifies.
 | **3.** Verify | `command` + `assert` | Both units `active`, `10BitTagReq-` on every card, and `xpu-smi discovery` listing `gpu_count` cards. Prints what came up either way. |
 | **4.** Install `intel-gpu-tools` | `apt` (tag `monitor_agent`) | `intel_gpu_top` is the Beszel agent's only source of GPU usage on this card. |
 | Give the agent `CAP_PERFMON`, its collector and the sensor mirror | `copy` (`beszel-agent.service.d/intel-gpu.conf`) | `intel_gpu_top` reads i915's perf counters, which Ubuntu's `perf_event_paranoid=4` closes without the capability. `SYS_SENSORS=/run/scn-sensors`, ordered after `scn-pvc-temps`. `GPU_COLLECTOR` only when `beszel_gpu_collector` isn't `auto`. A drop-in, so the agent's install script, which owns the unit, never overwrites it. |
-| Install `scn-pvc-temps`, its service and 30 s timer | `copy` + `systemd` | Reads GT, tile and HBM temperatures from PMT telemetry (i915's hwmon has none) into `/run/scn-sensors`, a mirror of `/sys/class/hwmon`. A value outside 1 to 149 °C, or a read that times out, removes that card's sensors instead of leaving them stale. |
+| Install `scn-pvc-temps`, its service and 10 s timer | `copy` + `systemd` | Reads GT, tile and HBM temperatures from PMT telemetry (i915's hwmon has none) into `/run/scn-sensors`, a mirror of `/sys/class/hwmon`. A value outside 1 to 149 °C, or a read that times out, removes that card's sensors instead of leaving them stale. |
 | Build the sensor mirror now | `command` | So it exists before the agent restarts onto it. Writes only `/run`. |
 | Restart the agent | `systemd` (`restarted`) | Only when the package or the drop-in changed, and only if the agent is installed: it looks for `intel_gpu_top` only at start. |
 
@@ -130,6 +130,9 @@ that isn't config yet.
   `fan` script drives the board's IPMI. Run the fans at full before any load.
   An automatic, workload-independent thermal guard is still open (Max 1100
   goal 2 in the vault).
+- **Monitoring trades some exposure for GPU usage and temperatures:**
+  `CAP_PERFMON` on the Beszel agent, and every temperature on the node
+  routed through `scn-pvc-temps`. See [what this costs](../monitoring.md#intel-max-1100-nodes).
 - **Not here from the runbook:** the model-weights LV (a disk layout
   decision per machine), the known-good LVM snapshot (a VM has Proxmox
   snapshots), `scn-loadtest` and `scn-soak`.
