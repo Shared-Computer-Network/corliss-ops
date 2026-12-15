@@ -1,0 +1,71 @@
+---
+# GPU usage in Beszel for an Intel Max node. The agent itself is installed by
+# the script CT 100 prints (scn-config nonint print-monitor-agent-install),
+# which owns beszel-agent.service; this adds only a drop-in beside it, so the
+# two never write the same file. Alone: inference.yml --tags monitor_agent.
+#
+# Beszel 0.21.2 runs one collector per GPU vendor, and with GPU_COLLECTOR unset
+# it picks intel_gpu_top as soon as it is on PATH, ahead of intel_sysfs. On a
+# Max 1100 under i915, intel_gpu_top gives compute-engine usage but no power
+# (it prints no "power" block for this card), and intel_sysfs gives power but
+# usage stuck at 0 (no gpu_busy_percent). So a node shows one or the other:
+# beszel_gpu_collector (node-config nonint set-gpu-collector) picks, and auto
+# (the default) means intel_gpu_top. See docs/monitoring.md.
+#
+# Never a collector that polls xpu-smi: frequent polling keeps the card out of
+# idle (about 60 W instead of 36 W), and xpu-smi hangs if the card wedges.
+
+- name: Install intel_gpu_top
+  ansible.builtin.apt:
+    name: intel-gpu-tools
+    state: present
+  register: xpu_gpu_tools
+
+- name: Make the agent's drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/beszel-agent.service.d
+    state: directory
+    mode: "0755"
+
+# intel_gpu_top reads i915's perf PMU, which Ubuntu's perf_event_paranoid=4
+# shuts to everyone without CAP_PERFMON; the agent runs as an unprivileged
+# user, so it gets the capability as an ambient one, which its child
+# intel_gpu_top inherits. NoNewPrivileges=true in the unit doesn't block an
+# ambient capability. The unit sets no CapabilityBoundingSet; if it ever does,
+# CAP_PERFMON must be in it.
+- name: Give the agent CAP_PERFMON, and its collector
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/beszel-agent.service.d/intel-gpu.conf
+    mode: "0644"
+    content: |
+      # Managed by corliss-ops (roles/intel_xpu/tasks/monitor_agent.yml)
+      [Service]
+      AmbientCapabilities=CAP_PERFMON
+      {% if beszel_gpu_collector != 'auto' %}
+      Environment=GPU_COLLECTOR={{ beszel_gpu_collector }}
+      {% endif %}
+  register: xpu_agent_dropin
+
+- name: Look for the agent's unit
+  ansible.builtin.stat:
+    path: /etc/systemd/system/beszel-agent.service
+  register: xpu_agent_unit
+
+# The agent looks for intel_gpu_top only when it starts, so a new package
+# restarts it too.
+- name: Restart the agent with the drop-in
+  ansible.builtin.systemd:
+    name: beszel-agent.service
+    state: restarted
+    daemon_reload: true
+  when:
+    - xpu_agent_unit.stat.exists
+    - xpu_gpu_tools is changed or xpu_agent_dropin is changed
+
+- name: Say when the agent isn't installed yet
+  ansible.builtin.debug:
+    msg: >-
+      beszel-agent is not installed on {{ inventory_hostname }}. The drop-in is
+      in place and applies when the script from
+      scn-config nonint print-monitor-agent-install {{ inventory_hostname }} starts it.
+  when: not xpu_agent_unit.stat.exists

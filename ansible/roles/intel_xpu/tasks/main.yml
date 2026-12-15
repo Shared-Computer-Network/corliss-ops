@@ -10,6 +10,7 @@
 #      only scn-pvc-init loads it, install scn-pvc-init and scn-pvc-powercap.
 #      Reboot so the driver loads the safe way.
 #   3. Verify: what the runbook's step 8 checks, as asserts.
+#   4. Monitoring: GPU usage for the Beszel agent (monitor_agent.yml).
 #
 # Never upgrade a held package here: the hold is the pin.
 
@@ -340,3 +341,9 @@
       {{ xpu_power_limit }} W. `journalctl -b -u scn-pvc-init -u scn-pvc-powercap`
       on the node has the detail.
     success_msg: "i915 loaded by scn-pvc-init, 10-bit tags off, power limit {{ xpu_power_limit }} W."
+
+# --- 4. Monitoring --------------------------------------------------------------
+# GPU usage for the Beszel agent. Alone: inference.yml --tags monitor_agent.
+- name: GPU usage in the monitoring agent
+  ansible.builtin.import_tasks: monitor_agent.yml
+  tags: monitor_agent

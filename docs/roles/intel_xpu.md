@@ -23,7 +23,7 @@ Nothing serves on the node yet; a serving role comes once this stack holds.
 
 ## Tasks
 
-Three phases. Each is idempotent: a re-run on a built node changes nothing and
+Three phases, then the monitoring agent's GPU usage (tag `monitor_agent`). Each is idempotent: a re-run on a built node changes nothing and
 only re-verifies.
 
 | Task | Module | Why |
@@ -50,6 +50,9 @@ only re-verifies.
 | Reboot so the driver loads through `scn-pvc-init` | `reboot` | When the stack, the blacklist or `scn-pvc-init` changed. Never a `modprobe` here: the load has to happen at boot, before anything else touches the cards. |
 | Apply a changed power limit | `systemd` (`restarted`) | The limit is runtime only, so a new one restarts `scn-pvc-powercap` instead of rebooting. |
 | **3.** Verify | `command` + `assert` | Both units `active`, `10BitTagReq-` on every card, and `xpu-smi discovery` listing `gpu_count` cards. Prints what came up either way. |
+| **4.** Install `intel-gpu-tools` | `apt` (tag `monitor_agent`) | `intel_gpu_top` is the Beszel agent's only source of GPU usage on this card. |
+| Give the agent `CAP_PERFMON`, and its collector | `copy` (`beszel-agent.service.d/intel-gpu.conf`) | `intel_gpu_top` reads i915's perf counters, which Ubuntu's `perf_event_paranoid=4` closes without the capability. `GPU_COLLECTOR` only when `beszel_gpu_collector` isn't `auto`. A drop-in, so the agent's install script, which owns the unit, never overwrites it. |
+| Restart the agent | `systemd` (`restarted`) | Only when the package or the drop-in changed, and only if the agent is installed: it looks for `intel_gpu_top` only at start. |
 
 ## Variables
 
@@ -66,6 +69,7 @@ Each is a blueprint default from Q01; a node overrides it in its inventory entry
 | `xpu_packages` | the runbook's list | Installed. |
 | `xpu_held_packages` | driver, firmware, `xpu-smi`, Level Zero, OpenCL, the two dev packages | Held after install. Their versions are `gpu_stack_pins` (group vars, not role defaults, so `node-health.yml` sees them too). |
 | `xpu_reboot_timeout` | `900` | Seconds per reboot. |
+| `beszel_gpu_collector` | `auto` | **Per-node config:** `node-config nonint set-gpu-collector <node> <auto\|intel_gpu_top\|intel_sysfs>`. `auto` leaves `GPU_COLLECTOR` unset, and Beszel 0.21.2 then picks `intel_gpu_top`: usage, no power. `intel_sysfs`: power, usage stuck at 0. Beszel runs only one. See [Using the system monitor](../monitoring.md#intel-max-1100-nodes). |
 
 ## Dependencies
 

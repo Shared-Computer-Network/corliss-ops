@@ -164,6 +164,57 @@ each way also gives the machine its alerts.
   on. The node reaches the hub through `https://monitor.<domain>`, so the public
   route must be working.
 
+  On an **Intel Max node**, then also run, on CT 100:
+
+  ```sh
+  cd /opt/corliss-ops/ansible
+  ansible-playbook inference.yml --limit <node> --tags monitor_agent
+  ```
+
+  It gives the agent GPU usage ([below](#intel-max-1100-nodes)). A full
+  `inference.yml` run on the node does the same. Run either one again
+  whenever you like: it reports `changed=0` once the node is set up.
+
+## Intel Max 1100 nodes
+
+An Intel Max node (registered with `node-config` as vendor `intel`) shows
+**GPU usage, but not GPU power**, by default. No one source shows both on this card, and Beszel uses only one
+per machine:
+
+| Collector | Usage | Power | Set with |
+| --------- | ----- | ----- | -------- |
+| `intel_gpu_top` (default, `auto`) | yes | no: `intel_gpu_top` prints no power for this card | nothing |
+| `intel_sysfs` | always 0%: i915 has no `gpu_busy_percent` here | yes, from i915's energy counters | `node-config nonint set-gpu-collector <node> intel_sysfs` |
+
+After changing the setting, run `inference.yml --limit <node> --tags monitor_agent`
+to apply it (`auto` switches a node back). The two collectors name the GPU differently,
+so switching starts a new set of GPU charts, and the old ones stop.
+
+Reading the usage chart: `intel_gpu_top` reports the card's **Compute** engine
+class, averaged over the card's compute engines. One llama.cpp stream that
+keeps the card fully busy reads about **25%**, not 100%.
+
+**No GPU temperatures.** The i915 driver exposes energy only, not
+temperatures, so Beszel has nothing to read. Use `sudo xpu-smi stats -d 0` on
+the node when you need them. A Beszel collector that reads `xpu-smi` is the
+fix, and it belongs upstream. Until then, nothing here polls `xpu-smi`: polling it
+every few seconds keeps the card out of idle (about 60 W instead of 30 to 36 W),
+and it can hang if the card wedges. `intel_gpu_top` at Beszel's 3.3 s doesn't:
+on mink the card idled at 28 W with it running.
+
+What the play changes on the node (`roles/intel_xpu/tasks/monitor_agent.yml`):
+
+- It installs `intel-gpu-tools`.
+- It adds a drop-in, `/etc/systemd/system/beszel-agent.service.d/intel-gpu.conf`.
+  This gives the agent `CAP_PERFMON`: Ubuntu's `perf_event_paranoid=4` shuts
+  i915's perf counters to everyone else, and without them `intel_gpu_top`
+  crashes. The drop-in also sets `GPU_COLLECTOR` when the collector isn't
+  `auto`.
+- It restarts the agent, only when one of those two changed.
+
+It leaves the agent's own unit alone, so reinstalling the agent from the
+printed script keeps the drop-in.
+
 ## Removing a machine
 
 1. On the machine: `systemctl disable --now beszel-agent`.
@@ -190,5 +241,6 @@ the machine comes back on its own.
 | A Monitoring Agents run says a host "gets no agent this run" | The hub was not answering. Check the `beszel` row, provision `beszel` if needed, then run it again |
 | The Updates count looks stale | On that machine: `systemctl list-timers apt-lists-refresh.timer` (on the host, `pve-daily-update.timer`) |
 | No alert email arrives | `scn-config nonint show-smtp` should show a relay and a recipient. Then provision `beszel`. The hub's log names the failure: `ssh root@10.1.1.123 'journalctl -u beszel -n 30 --no-pager'` (**CT 100**) |
+| An Intel Max node's GPU usage is flat 0% | On the node: `systemctl show -p AmbientCapabilities beszel-agent` should list `cap_perfmon`. If not, run `inference.yml --limit <node> --tags monitor_agent` on CT 100. If it does, `systemctl cat beszel-agent \| grep GPU_COLLECTOR` should show nothing: `GPU_COLLECTOR=intel_sysfs` has no usage, see [Intel Max 1100 nodes](#intel-max-1100-nodes). Then `sudo journalctl -u beszel-agent -n 50 \| grep -i gpu` |
 | A machine appears twice | An old row from before a reinstall under another name. Delete the one that is down |
 | You can't sign in | `cat /root/.zai-secrets/beszel_admin_password` on CT 100. A provision of `beszel` resets the login if it drifted |
