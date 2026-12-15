@@ -392,9 +392,9 @@ Anything a node needs that cannot be written as one of these is a **gap**: it
 is named in the role's doc, not handed over as a runbook step. Known gaps
 today: Secure Boot must be off in firmware (NVIDIA), the GGUFs are staged by
 hand, the models are run by hand (each node's `/etc/inference/*.sh`), and
-LiteLLM's routes to the nodes live in its database. Both vendors'
-stacks are pinned (`gpu_stack_pins`), and llama.cpp builds a pinned release
-tag. See each role's doc for the rest.
+LiteLLM's routes to the nodes live in its database. Both vendors' driver
+stacks are pinned (`gpu_stack_pins`); an NVIDIA toolkit from apt is pinned to
+its release, its build floating. llama.cpp builds a pinned release tag. See each role's doc for the rest.
 
 ### Operator flow
 

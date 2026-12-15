@@ -76,9 +76,7 @@ Two limits of the Updates count:
 - **Pinned packages don't show.** Caddy on the `proxy` container is pinned to an
   exact version, so a newer Caddy never shows as waiting, nor does a held
   package of a node's GPU stack. `apt-upgrade.yml`'s summary is the authority
-  for pins: it says when the archive has a newer one. A pin that isn't held
-  (the `current` NVIDIA stack's CUDA toolkit) does show in the count, though the
-  playbook won't upgrade it.
+  for pins: it says when the archive has a newer one.
 
 ## Acting on pending updates
 

@@ -6,10 +6,10 @@
 # In:
 #   upgrade_mode          check or apply
 #   apt_guarded_packages  packages an upgrade must never move (optional). The
-#                         inference nodes pass their gpu_stack_pins: most are
-#                         held, but not all of them (the `current` stack's CUDA
-#                         toolkit is installed at its pin and not held), so the
-#                         hold alone can't be trusted to keep a pin.
+#                         inference nodes pass their gpu_stack_pins. Each is
+#                         meant to be held (by dpkg, or by NVIDIA's pinning
+#                         package), but nothing here checks that, so the guard
+#                         doesn't rely on it.
 # Out:
 #   upgrade_applied       the apt result, changed when something was upgraded
 #   apt_pending           every Inst line apt would still run, as dist-upgrade

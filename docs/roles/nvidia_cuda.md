@@ -17,7 +17,7 @@ with their exact versions, are in
 
 | Stack | Cards | Driver | Toolkit |
 | ----- | ----- | ------ | ------- |
-| `current` | Turing and newer (orca's 3090s) | NVIDIA's debian13 repository: `nvidia-open` + `cuda-drivers` 620.70.10, held there by NVIDIA's `nvidia-driver-pinning-620.70.10` | `cuda-toolkit-13-5` 13.5.1, at `/usr/local/cuda-13.5` |
+| `current` | Turing and newer (orca's 3090s) | NVIDIA's debian13 repository: `nvidia-open` + `cuda-drivers` 620.70.10, held there by NVIDIA's `nvidia-driver-pinning-620.70.10` | `cuda-toolkit-13-5`, the newest 13.5 build, at `/usr/local/cuda-13.5` |
 | `pascal` | Pascal (owl's 1080 Ti, salmon) | Debian's `nvidia-driver` 550.163.01, held with `dpkg` | CUDA 12.9.1 from NVIDIA's runfile, toolkit only, at `/usr/local/cuda-12.9` |
 
 Two stacks because CUDA 13 dropped Maxwell, Pascal and Volta, and the 580
@@ -30,8 +30,12 @@ node-config nonint set-gpu-stack orca current
 node-config nonint set-gpu-stack owl pascal
 ```
 
-**Nothing is removed and nothing floats.** Every package is installed at its
-pinned version. Before installing, the role simulates the install, and if apt
+**Nothing is removed, and only the toolkit's build floats.** The driver is
+installed at its pinned version. An apt toolkit is installed by name, which
+fixes its release (`cuda-toolkit-13-5` is 13.5), so the build within it floats:
+point builds are bug fixes the driver supports, needing no reboot and no
+llama.cpp rebuild. This is a deliberate gap: the build that ran is in the
+facts record, and node-health holds the release. Before installing, the role simulates the install, and if apt
 would remove any package the run fails and names them, before anything
 changes. Only a driver or kernel-headers change reboots the node. A toolkit
 change never does.
@@ -45,7 +49,7 @@ change never does.
 | Download and install NVIDIA's repository keyring | `get_url` (sha256), `apt: deb` | `current` only. The keyring package writes the repository's sources entry and key; checksummed, since it decides what root trusts. |
 | Update the APT cache | `apt` | Forced when a component or the keyring changed; otherwise at most hourly. |
 | Install curl and mokutil, check Secure Boot | `apt`, `command: mokutil --sb-state`, `assert` | Unsigned NVIDIA modules won't load under Secure Boot: fail before installing a driver that would never load. |
-| List the stack's packages | `set_fact` | `name=version` for the driver, `linux-headers-amd64` and the toolkit's packages. |
+| List the stack's packages | `set_fact` | `name=version` for the driver, then `linux-headers-amd64` and the toolkit's packages by name. |
 | Simulate the install | `command: apt-get -s install …` (`check_mode: false`) | What apt would do, as root, without doing it. |
 | Refuse an install that would remove packages | `assert` | Any `Remv` line fails the run with the names. This guard is what makes the role safe on a hand-built node. |
 | Install the driver and kernel headers | `apt`, notifies `reboot` | The headers metapackage follows `linux-image-amd64`, so DKMS builds the module for every kernel apt installs, including one not yet booted. |
@@ -53,7 +57,7 @@ change never does.
 | Hold the driver | `dpkg_selections` | `pascal`: so an `apt upgrade` can't move Debian's driver. `current` holds through NVIDIA's pinning package instead. |
 | Reboot now if the driver changed | `meta: flush_handlers` | The build after this needs the module loaded. |
 | Verify the NVIDIA driver loaded, show the GPUs | `command: nvidia-smi` | Fails the run if the driver doesn't answer. |
-| Install the CUDA toolkit | `apt` | `current`: `cuda-toolkit-13-5` at its pin. No reboot. |
+| Install the CUDA toolkit | `apt` (`present`) | `current`: `cuda-toolkit-13-5`, the newest 13.5 build on a fresh install, left alone after; `apt-upgrade.yml` moves it on. No reboot. |
 | Install the CUDA toolkit from NVIDIA's runfile | `get_url` (sha256), `command: sh <runfile> --silent --toolkit --toolkitpath=…`, `file: absent` | `pascal`: only when the toolkit's `version.json` doesn't already show `runfile_version`. Toolkit only: the runfile's own driver is never installed. |
 | Verify the toolkit | `command: <path>/bin/nvcc --version` | Shows the release in the run's output. |
 
@@ -74,12 +78,13 @@ The stacks are in [`group_vars/nvidia_nodes.yml`](../../ansible/group_vars/nvidi
 | `pin_packages` | Package → exact version: a package that holds the driver (`current`), installed apart from it so it never reboots. |
 | `hold` | Packages held with `dpkg` after the install. |
 | `toolkit.version`, `toolkit.path` | What builds and scripts name: never `/usr/local/cuda`. |
-| `toolkit.packages` | Package → exact version (`current`). |
+| `toolkit.packages` | Package names (`current`), no versions: the name fixes the release and the build floats. Recorded in the facts (`gpu_stack_packages`), not in `gpu_stack_pins`. |
 | `toolkit.runfile_url`, `runfile_sha256`, `runfile_version` | The runfile (`pascal`), and the `version.json` value that means it is installed. |
 | `llama_cmake_flags` | Read by the [`inference`](inference.md) role's build. |
 
-`nvidia_stack_def` is the node's stack, and `gpu_stack_pins` its packages,
-which [`node-health.yml`](../../ansible/node-health.yml) checks.
+`nvidia_stack_def` is the node's stack, and `gpu_stack_pins` its driver's
+packages and their versions, which [`node-health.yml`](../../ansible/node-health.yml)
+checks. It checks the toolkit by release (`toolkit.version`).
 
 Defined in [`defaults/main.yml`](../../ansible/roles/nvidia_cuda/defaults/main.yml):
 
@@ -114,15 +119,14 @@ node-config nonint health orca     # driver sees the GPUs, toolkit release, stac
 
 ## Notes
 
-- **Moving a stack** (a newer driver or toolkit) is an edit to its pins in
-  `group_vars/nvidia_nodes.yml`, run on one node with `--check` first. A
+- **Moving a stack** (a newer driver, or a new toolkit release such as 13.6)
+  is an edit to its stack in `group_vars/nvidia_nodes.yml`, run on one node
+  with `--check` first. A
   driver change reboots; a toolkit change installs beside the old one, and the
   `inference` role builds a new llama.cpp for it.
 - **Routine package upgrades** go through `apt-upgrade.yml`, which never moves
-  a stack's pins. The driver is held, but the `current` stack's toolkit
-  (`cuda-toolkit-13-5`) is only installed at its pin, so when NVIDIA publishes a
-  newer 13.5 build, apply refuses the node and names the package. Then move the
-  pin. Don't `apt-mark hold` it by hand: a hold is the role's to set.
+  the driver and does move the toolkit to a newer build of its release. A
+  running model keeps the old libraries loaded until it is restarted.
 - **`/usr/local/cuda` is never set by the role.** On `current`, apt's
   alternatives point it at the newest toolkit installed, which is harmless
   here: the role and the instance scripts use the stack's path. Anything else
