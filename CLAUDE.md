@@ -212,9 +212,13 @@ out and update the docs.
   Some production nodes (salmon, GX10, picard) stay hand-built for now. orca
   and owl are fully managed (2026-12-15): an NVIDIA node records its stack
   (`nvidia_stack`: `current`, or `pascal` for cards CUDA 13 dropped; pins in
-  `group_vars/nvidia_nodes.yml`) and what it serves (`inference_instances`,
-  one `inference@<name>` unit each), and `nvidia_cuda` then `inference`
-  adopt a hand build rather than replace it. `nvidia_cuda` refuses an install
+  `group_vars/nvidia_nodes.yml`), and `nvidia_cuda` then `inference` give it
+  a standard base, adopting a hand build rather than replacing it: driver,
+  toolkit, llama.cpp at a pinned tag, the `inference@` unit template, the
+  `inference` user and `ai` group. **The models are run by hand:** each
+  `/etc/inference/<name>.sh` is written by a person, and nothing here writes,
+  starts or restarts one (a central instance config is a later design, not a
+  list of flags). `nvidia_cuda` refuses an install
   whose apt simulation removes a package, and only a driver change reboots.
   Run a node's roles by tag with `--check` first; a hand-run `inference.yml`
   still takes `--limit`. Each node's llama.cpp API key is kept on CT 100

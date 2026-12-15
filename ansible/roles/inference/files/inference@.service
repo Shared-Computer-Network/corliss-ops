@@ -1,7 +1,7 @@
 # Managed by corliss-ops (roles/inference). One template for every llama.cpp
 # instance on the node, regardless of GPU backend. The backend, model, port and
-# flags live in /etc/inference/<name>.sh, rendered from the node's
-# inference_instances; this unit only provides the sandbox and lifecycle.
+# flags live in /etc/inference/<name>.sh, written by hand; this unit only
+# provides the sandbox and lifecycle.
 #
 #   systemctl status inference@qwen38-27b
 #   journalctl -u inference@qwen38-27b -f

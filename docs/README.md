@@ -355,11 +355,12 @@ embeddings survive any node being down.
 Some production nodes (salmon, GX10, picard) are still built by hand. orca
 (2× RTX 3090) and owl (GTX 1080 Ti), in heron's CT 100, were built by hand
 and are **fully managed since 2026-12-15**: each records its NVIDIA stack
-(`current` and `pascal`) and what it serves, and the
-[`nvidia_cuda`](roles/nvidia_cuda.md) and [`inference`](roles/inference.md)
-roles adopt what was there (the `inference` user, the `ai` group,
-`/etc/inference`, `/srv/ai-models`, the API key) rather than replacing it. The
-apps beside them (SwarmUI on orca, parascribe and kokoro on owl) are not
+(`current` and `pascal`), and the [`nvidia_cuda`](roles/nvidia_cuda.md) and
+[`inference`](roles/inference.md) roles give them a standard base, adopting
+what was there (the `inference` user, the `ai` group, `/etc/inference`,
+`/srv/ai-models`, the API key) rather than replacing it. **The models are run
+by hand**: each `/etc/inference/<name>.sh` is written by a person and names the
+build it runs; nothing here writes, starts or restarts one. The apps beside them (SwarmUI on orca, parascribe and kokoro on owl) are not
 managed. Run a node's roles one at a time with their tags (`--tags
 nvidia_cuda`, then `--tags inference`) and `--check` first; a hand-run
 `ansible-playbook inference.yml` still takes `--limit`.
@@ -386,12 +387,12 @@ A node is recreated from three things, as everything in corliss-ops is
 | `gpu_count` | node-config, Register | How many GPUs the node should show; the health check fails a node that shows another number. |
 | `vmid` | node-config, Configure a VM (`configure-vm`) | The node's VMID on this cluster's Proxmox host (`proxmox_node_name`); marks it as a VM whose settings `node-vm.yml` owns. Bare-metal nodes have none. |
 | `nvidia_stack` | node-config (`set-gpu-stack`) | An NVIDIA node's driver and CUDA toolkit: `current`, or `pascal` for cards CUDA 13 dropped. The stacks and their pinned versions are in `group_vars/nvidia_nodes.yml` ([`nvidia_cuda`](roles/nvidia_cuda.md)). |
-| `inference_instances` | node-config (`set-instances`, YAML on stdin) | What an NVIDIA node serves: a list of `{name, port, model, args, env}`, one `inference@<name>` unit each ([`inference`](roles/inference.md)). |
 
 Anything a node needs that cannot be written as one of these is a **gap**: it
 is named in the role's doc, not handed over as a runbook step. Known gaps
 today: Secure Boot must be off in firmware (NVIDIA), the GGUFs are staged by
-hand, and LiteLLM's routes to the nodes live in its database. Both vendors'
+hand, the models are run by hand (each node's `/etc/inference/*.sh`), and
+LiteLLM's routes to the nodes live in its database. Both vendors'
 stacks are pinned (`gpu_stack_pins`), and llama.cpp builds a pinned release
 tag. See each role's doc for the rest.
 
@@ -405,10 +406,9 @@ node-config nonint register q02b 192.168.6.82 nvidia 4   # record it, check SSH,
 node-config nonint health q02b        # record facts again, then check them against the config
 node-config nonint show-nodes         # each node's config, its last facts and health
 node-config nonint set-gpu-stack q02b current          # NVIDIA: which driver and toolkit
-node-config nonint set-instances q02b < q02b.yml         # NVIDIA: what it serves (YAML list)
 ansible-playbook inference.yml --limit q02b              # NVIDIA: nvidia_cuda + inference
 ansible-playbook inference.yml --limit q02b --tags nvidia_cuda --check --diff   # the driver and toolkit alone
-ansible-playbook inference.yml --limit q02b --tags inference     # the build and instances alone
+ansible-playbook inference.yml --limit q02b --tags inference     # the llama.cpp build, unit and key alone
 ansible-playbook inference.yml --limit q02b --tags sudo_by_key   # any node: sudo by SSH key alone
 node-config nonint apply-admins --check q02b             # the Proxmox host's admins, key-only SSH
 node-config nonint drop-shared q01                       # retire a hand setup's shared sudo key file
@@ -454,15 +454,14 @@ registered vendor (by PCI vendor ID, `gpu_pci_vendor_ids` in
 counted), the driver's own view and device count (`nvidia-smi` or `xpu-smi`),
 the installed versions of the vendor's driver stack (`gpu_stack_packages`),
 an NVIDIA node's CUDA toolkit release (from its stack's `nvcc`), any failed
-systemd units, each declared instance's unit and `/health`, and any script in
-`/etc/inference` no instance owns. Each run
+systemd units, each `inference@` unit's state, and each script in
+`/etc/inference` with the `llama-server` it runs. Each run
 writes a timestamped file and `latest.json`, so two runs can be diffed.
 
 **Health Check** ([`node-health.yml`](../ansible/node-health.yml)) records the
 facts, then judges them against the config. A node passes when its config has
 a `gpu_count`, `lspci` and the driver both see that many of its vendor's GPUs,
-no unit has failed, every instance its config declares is active and answers
-`/health` with 200, an NVIDIA node's toolkit is its stack's release, and the
+no unit has failed, every enabled `inference@` unit is active, an NVIDIA node's toolkit is its stack's release, and the
 driver stack is at the versions its vendor group pins (`gpu_stack_pins`),
 where there are pins. Each node gets a Summary of PASS/FAIL lines, the
 result goes to `health.json` beside the facts, and a failing node fails the
@@ -532,8 +531,8 @@ Prepare.
 | `ct-status.yml`       | CT 100 (local) | Read-only: list the containers on the node, so `scn-config` can mark each service as new or existing |
 | `admins.yml`          | corliss (SSH) | Show, add or remove a cluster admin by running Corliss's `list_admins` / `make_admin` on its CT, or re-apply the roster to Corliss's own copy (`sync_admins`, `admin_action=apply`). The roster record is the authority; nothing is stored in zai-ops (the engine behind `scn-config`'s Cluster Admins) |
 | `enroll-inference-node.yml` | CT 100 (local) | Record an inference node's config in the runtime inventory, in its vendor group, or drop it (`-e state=absent`). Records only (the engine behind `node-config`'s Register and Remove; [ADR-0014](decisions/0014-node-config.md)) |
-| `node-facts.yml`      | CT 100 → SSH   | Read-only: record each inference node's OS, kernel, held packages, GPUs, driver view, CUDA toolkit, failed units and each instance's state, and its Beszel agent (the name it enrolled with, and whether its fingerprint is the one for the node's registered name), against its config and `ops_version`, in `/var/lib/corliss-ops/nodes/<node>/` (the engine behind `node-config`'s Register and Collect Facts) |
-| `node-health.yml`     | CT 100 → SSH   | Record the facts, then check each node against its config (GPU count on the bus and in the driver, failed units, each instance's `/health`, the CUDA toolkit, the stack's pins, an agent enrolled under another name); writes `health.json` and fails a node that misses a check (the engine behind `node-config`'s Health Check) |
+| `node-facts.yml`      | CT 100 → SSH   | Read-only: record each inference node's OS, kernel, held packages, GPUs, driver view, CUDA toolkit, failed units, `inference@` units and scripts, and its Beszel agent (the name it enrolled with, and whether its fingerprint is the one for the node's registered name), against its config and `ops_version`, in `/var/lib/corliss-ops/nodes/<node>/` (the engine behind `node-config`'s Register and Collect Facts) |
+| `node-health.yml`     | CT 100 → SSH   | Record the facts, then check each node against its config (GPU count on the bus and in the driver, failed units, enabled `inference@` units active, the CUDA toolkit, the stack's pins, an agent enrolled under another name); writes `health.json` and fails a node that misses a check (the engine behind `node-config`'s Health Check) |
 | `node-vm.yml`         | CT 100 → SSH + API | For each node with a recorded `vmid`: install the QEMU guest agent in the guest, then enable it on the VM over the API; attach the host's `models` directory mapping as virtiofs and mount it at `/opt/models`; report which VMs need a full shutdown and start, whether the agent answers and whether the share is mounted. Never restarts a VM. Every VM-level setting goes here (the engine behind `node-config`'s Configure a VM) |
 | `inference.yml`       | CT 100 → SSH   | Configure the inference nodes, one play per vendor group, each starting with key-only SSH: `nvidia_nodes` get `nvidia_cuda` + `inference` (alone: `--tags nvidia_cuda`, `--tags inference`), `intel_xpu_nodes` get `intel_xpu`, and both end with `monitor_agent` (alone: `--tags monitor_agent`, which `node-config nonint apply-monitor-agent` runs) |
 | `backup.yml`          | CT 100 (local) | Install restic + a daily timer backing up control-node runtime state to the object store |
@@ -730,7 +729,7 @@ timer is a follow-up (see the Admin Access spec).
 | [`proxy`](roles/proxy.md)                  | `proxy`    | Caddy reverse proxy — the LAN-facing edge; single apt package, git-tracked routes |
 | [`nvidia_cuda`](roles/nvidia_cuda.md)      | `nvidia_nodes` | NVIDIA driver + CUDA toolkit (Debian 13) at the node's stack's pins (`current`, or `pascal` for 10-series cards); refuses an install that would remove a package |
 | [`intel_xpu`](roles/intel_xpu.md)          | `intel_xpu_nodes` | Intel Max 1100 on Ubuntu 24.04: pinned 6.8 kernel, LTS 2523 stack, i915 loaded by `scn-pvc-init`, power cap by `scn-pvc-powercap` |
-| [`inference`](roles/inference.md)          | `nvidia_nodes` | llama.cpp at a pinned release, built per node for its cards and toolkit; one `inference@<name>` unit per declared instance; the API key kept on CT 100 |
+| [`inference`](roles/inference.md)          | `nvidia_nodes` | llama.cpp at a pinned release, built per node for its cards and toolkit; the `inference@` unit template, user and group; the API key kept on CT 100. The models are run by hand |
 | [`object_store`](roles/object_store.md)    | `object-store` | Single-node Garage (S3-compatible) — the on-box backup target |
 | [`postgres`](roles/postgres.md)            | `postgres` | PostgreSQL 17 (Debian-native) — the internal database server |
 | [`redis`](roles/redis.md)                  | `redis`    | Redis (Debian-native) — the revocation store that lets Open WebUI invalidate an already-issued session JWT, so a corliss back-channel logout actually ends a chat session. **Once wired, an outage takes chat down and quietly turns revocation off** |

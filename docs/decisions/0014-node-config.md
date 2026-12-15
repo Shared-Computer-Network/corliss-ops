@@ -96,9 +96,11 @@ control node from the usual bootstrap.
   only `--tags sudo_by_key,admin_accounts` and facts touch them, and a full
   `inference.yml` must never run on them.
   *(Note 2026-12-15: orca and owl are fully managed now. Each records an
-  NVIDIA stack (`nvidia_stack`) and what it serves (`inference_instances`),
-  and the `nvidia_cuda` and `inference` roles adopt what was built by hand,
-  so a full `inference.yml` is safe on them. `llama_server` is gone.)*
+  NVIDIA stack (`nvidia_stack`), and the `nvidia_cuda` and `inference` roles
+  give them a standard base (driver, toolkit, llama.cpp at a pinned tag, the
+  `inference@` unit template, the API key), adopting what was built by hand,
+  so a full `inference.yml` is safe on them. The models stay run by hand: what
+  each node serves is not config yet. `llama_server` is gone.)*
 - Known gaps, each to be closed by making it config: llama.cpp builds from
   HEAD instead of a recorded ref, the GGUF is staged by hand, Secure Boot is a
   firmware setting the driver roles can only check, and the NVIDIA stack takes

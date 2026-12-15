@@ -11,8 +11,8 @@
 #   - lspci shows that many GPUs from its registered vendor
 #   - the vendor's driver tool answers and sees that many
 #   - no systemd unit has failed
-#   - every inference instance its config declares is active and /health
-#     answers 200 (an NVIDIA node that declares none passes)
+#   - every enabled inference@ unit is active (the models are run by hand,
+#     so an enabled unit is the only statement that one should be up)
 #   - an NVIDIA node's CUDA toolkit is its stack's release
 #   - its Beszel agent, if it has one, has the fingerprint for this node's
 #     registered name (one that doesn't would be re-enrolled as a new system)
@@ -52,11 +52,9 @@
           - check: serving
             ok: "{{ _serving_bad | length == 0 }}"
             detail: >-
-              {{ 'no instances declared' if not _serving
-                 else (_serving | length ~ ' up, /health 200') if not _serving_bad
-                 else (_serving_bad | map(attribute='unit') | zip(
-                         _serving_bad | map(attribute='active') | map('default', 'not loaded', true),
-                         _serving_bad | map(attribute='health') | map('default', 'no answer', true))
+              {{ 'no inference@ units enabled' if not _serving_enabled
+                 else (_serving_enabled | length ~ ' enabled, all active') if not _serving_bad
+                 else (_serving_bad | map(attribute='unit') | zip(_serving_bad | map(attribute='active'))
                        | map('join', ' ') | join('; ')) }}
           - check: CUDA toolkit
             ok: "{{ _toolkit_want is none or node_record.toolkit.release | default(none) == _toolkit_want }}"
@@ -84,8 +82,8 @@
         _want: "{{ gpu_count | int if gpu_count is defined else none }}"
         _pci: "{{ node_record.pci_gpus | length }}"
         _pins: "{{ gpu_stack_pins | default({}) }}"
-        _serving: "{{ node_record.serving | default([]) }}"
-        _serving_bad: "{{ _serving | rejectattr('active', 'equalto', 'active') | list + (_serving | selectattr('active', 'equalto', 'active') | rejectattr('health', 'equalto', 200) | list) }}"
+        _serving_enabled: "{{ node_record.serving | default([]) | selectattr('enabled', 'equalto', 'enabled') | list }}"
+        _serving_bad: "{{ _serving_enabled | rejectattr('active', 'equalto', 'active') | list }}"
         _toolkit_want: >-
           {{ nvidia_stack_def.toolkit.version
              if gpu_vendor | default('') == 'nvidia' and nvidia_stack is defined else none }}

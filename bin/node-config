@@ -27,11 +27,6 @@
 #                                                   #   stack: current, or pascal for
 #                                                   #   cards CUDA 13 dropped; applied
 #                                                   #   by inference.yml --tags nvidia_cuda
-#   node-config nonint set-instances owl < owl.yml  # what an NVIDIA node serves: a YAML
-#                                                   #   list of {name, port, model, args,
-#                                                   #   env} on stdin, replacing the
-#                                                   #   recorded one; applied by
-#                                                   #   inference.yml --tags inference
 #   node-config nonint configure-vm q02a 201        # record the node's VMID on this
 #                                                   #   Proxmox host, then configure the
 #                                                   #   VM (guest agent, model share); VMID optional
@@ -108,7 +103,6 @@ usage: node-config
        node-config nonint set-power-limit <name> <watts>
        node-config nonint set-gpu-collector <name> <auto|intel_gpu_top|intel_sysfs>
        node-config nonint set-gpu-stack <name> <current|pascal>
-       node-config nonint set-instances <name>  < instances.yml
        node-config nonint configure-vm <name> [vmid]
        node-config nonint apply-admins [--check] [node...]
        node-config nonint apply-monitor-agent [--check] <node>...
@@ -337,33 +331,6 @@ nonint_set_gpu_stack() {
   [ "${N_VENDOR[$i]}" = nvidia ] || die "$1 is ${N_VENDOR[$i]}; the GPU stack applies to NVIDIA nodes"
   ansible-playbook enroll-inference-node.yml -e "node=$1" -e "nvidia_stack=$2"
   echo "node-config: $1 records stack $2; inference.yml --limit $1 --tags nvidia_cuda --check shows what it would change."
-}
-
-# What a node serves is a list, so it comes in as YAML on stdin and goes to
-# enroll as JSON through a file (-e @file), which keeps types and quoting
-# intact. Enroll validates it; this only checks that it parses as a list.
-nonint_set_instances() {
-  [ $# -eq 1 ] || die "usage: node-config nonint set-instances <name>  < instances.yml  (a YAML list; [] for none)"
-  local i tmp
-  valid_name "$1" || die "$1: a node name is lowercase letters, digits and hyphens"
-  [ ! -t 0 ] || die "set-instances reads the YAML list on stdin: node-config nonint set-instances $1 < instances.yml"
-  load_nodes
-  i="$(node_index "$1")" || die "$1 is not registered"
-  [ "${N_VENDOR[$i]}" = nvidia ] || die "$1 is ${N_VENDOR[$i]}; instances are served on NVIDIA nodes"
-  tmp="$(mktemp)"
-  # shellcheck disable=SC2064
-  trap "rm -f '$tmp'" RETURN
-  NODE="$1" python3 -c '
-import json, os, sys, yaml
-data = yaml.safe_load(sys.stdin.read())
-if data is None:
-    data = []
-if not isinstance(data, list):
-    sys.exit("node-config: the instances are a YAML list of {name, port, model, args, env}")
-json.dump({"node": os.environ["NODE"], "inference_instances": data}, sys.stdout)
-' >"$tmp" || exit 1
-  ansible-playbook enroll-inference-node.yml -e "@$tmp"
-  echo "node-config: $1's instances recorded; inference.yml --limit $1 --tags inference --check shows what it would change."
 }
 
 # A VM's settings are one playbook, so a new one is a task there, not a new
@@ -707,7 +674,6 @@ case "${1:-}" in
       set-power-limit) shift; nonint_set_power_limit "$@" ;;
       set-gpu-collector) shift; nonint_set_gpu_collector "$@" ;;
       set-gpu-stack) shift; nonint_set_gpu_stack "$@" ;;
-      set-instances) shift; nonint_set_instances "$@" ;;
       configure-vm) shift; nonint_configure_vm "$@" ;;
       apply-admins) shift; nonint_apply_admins "$@" ;;
       apply-monitor-agent) shift; nonint_apply_monitor_agent "$@" ;;

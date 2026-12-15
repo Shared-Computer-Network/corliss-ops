@@ -22,15 +22,6 @@
 # nvidia_stacks in group_vars/nvidia_nodes.yml (current, or pascal for cards
 # CUDA 13 dropped). (node-config nonint set-gpu-stack orca current.)
 #
-# inference_instances is what an NVIDIA node serves (roles/inference): a list
-# of {name, port, model, args, env}, one inference@<name> unit each, the model
-# a file under /srv/ai-models. JSON form is easiest; node-config nonint
-# set-instances <node> takes it as YAML on stdin and passes it here:
-#   -e '{"node":"owl","inference_instances":[{"name":"bge-m3","port":8001,
-#        "model":"bge-m3-Q8_0.gguf","args":["--embeddings"],
-#        "env":{"CUDA_VISIBLE_DEVICES":"0"}}]}'
-# The list is replaced whole, and [] serves nothing.
-#
 # Registering again merges into the existing entry, so a key not passed keeps
 # its recorded value. For a node already recorded, the address and vendor may
 # be left out too, so one setting can change on its own:
@@ -58,8 +49,6 @@
     vendor_groups:
       nvidia: nvidia_nodes
       intel: intel_xpu_nodes
-    instance_name_re: '^[a-z0-9][a-z0-9-]*$'
-    env_name_re: '^[A-Za-z_][A-Za-z0-9_]*$'
   tasks:
     - name: Require a valid name and state
       ansible.builtin.assert:
@@ -133,66 +122,8 @@
               '{{ nvidia_stack }}' for a {{ node_vendor }} node.
             quiet: true
 
-    - name: Check the inference instances
-      when: node_state == 'present' and inference_instances is defined
-      block:
-        - name: Require a list of instances on an NVIDIA node
-          ansible.builtin.assert:
-            that:
-              - node_vendor == 'nvidia'
-              - inference_instances is sequence
-              - inference_instances is not string
-              - inference_instances is not mapping
-            fail_msg: >-
-              inference_instances is a list of {name, port, model, args, env}
-              and is served only on an NVIDIA node.
-            quiet: true
-
-        - name: Require a valid name, port, model, args and env for each
-          ansible.builtin.assert:
-            that:
-              - item is mapping
-              - item.name is defined and item.name | string is match(instance_name_re)
-              - item.port is defined and item.port | string is match('^[0-9]+$')
-              - item.port | int >= 1024 and item.port | int <= 65535
-              - item.model is defined and item.model is string and item.model | length > 0
-              - "'..' not in item.model and not item.model.startswith('/')"
-              - item.args is not defined or (item.args is sequence and item.args is not string and item.args is not mapping)
-              - item.env is not defined or (item.env is mapping and (item.env.keys() | reject('match', env_name_re) | list | length == 0))
-            fail_msg: >-
-              Each instance needs a name (lowercase letters, digits and
-              hyphens), a port from 1024 to 65535 and a model (a file name
-              under /srv/ai-models); args is a list and env a mapping of
-              variable names. This one: {{ item }}
-            quiet: true
-          loop: "{{ inference_instances }}"
-          loop_control:
-            label: "{{ item.name | default(item) }}"
-
-        - name: Require unique names and ports
-          ansible.builtin.assert:
-            that:
-              - inference_instances | map(attribute='name') | unique | length == inference_instances | length
-              - inference_instances | map(attribute='port') | map('int') | unique | length == inference_instances | length
-            fail_msg: Two instances share a name or a port.
-            quiet: true
-
-        # Stored in one shape, so the role and the facts never guess.
-        - name: Normalize the instances
-          ansible.builtin.set_fact:
-            instances_entry: >-
-              {{ instances_entry | default([]) + [{
-                   'name': item.name | string,
-                   'port': item.port | int,
-                   'model': item.model,
-                   'args': item.args | default([]) | map('string') | list,
-                   'env': item.env | default({})}] }}
-          loop: "{{ inference_instances }}"
-          loop_control:
-            label: "{{ item.name }}"
-
     # Only keys the operator supplied change, so a value not passed keeps what
-    # was recorded, and unset serving vars fall through to the role defaults.
+    # was recorded.
     - name: Assemble the node's entry
       ansible.builtin.set_fact:
         node_entry: >-
@@ -203,7 +134,6 @@
                        'gpu_vendor': node_vendor})
             | combine({'gpu_count': gpu_count | int} if gpu_count is defined else {})
             | combine({'nvidia_stack': nvidia_stack} if nvidia_stack is defined else {})
-            | combine({'inference_instances': instances_entry | default([])} if inference_instances is defined else {})
             | combine({'xpu_power_limit': xpu_power_limit | int} if xpu_power_limit is defined else {})
             | combine({'vmid': vmid | int} if vmid is defined else {})
             | combine({'beszel_gpu_collector': beszel_gpu_collector} if beszel_gpu_collector is defined else {})

@@ -1,22 +1,14 @@
 ---
-# llama.cpp serving on an NVIDIA inference node, as systemd instances of one
-# template (inference@<name>), following the convention orca and owl were
-# built with by hand. See docs/roles/inference.md.
+# The base for llama.cpp serving on an NVIDIA inference node: the build, the
+# inference@ unit template and the key, following the convention orca and owl
+# were built with by hand. The instances are run by hand. See docs/roles/inference.md.
 
 # The llama.cpp release every node builds: a stable tag (vX.Y.Z), not the
 # daily bNNNNN pre-releases. A bump builds beside the current build, which
-# stays for rollback; the instances move to the new one and restart.
+# stays for rollback. Each hand-written script names the build it runs, so
+# moving a model to a new build is an edit to its script and a restart.
 llama_cpp_version: v1.1.1
 llama_cpp_repo: https://github.com/ggml-org/llama.cpp
-
-# What each node serves: a list of instances, recorded on the node's entry by
-# node-config (nonint set-instances <node>). Each one:
-#   name:  the instance (inference@<name>, /etc/inference/<name>.sh)
-#   port:  where llama-server listens, on every address
-#   model: a file in inference_models_dir
-#   args:  llama-server's other flags, in order
-#   env:   extra environment, e.g. {CUDA_VISIBLE_DEVICES: "0"}
-inference_instances: []
 
 inference_root: /opt/inference
 inference_etc: /etc/inference
@@ -25,7 +17,3 @@ inference_key_file: "{{ inference_etc }}/llamacpp.key"
 
 inference_build_packages: [build-essential, cmake, git, ccache]
 
-# How long a restarted instance may take to load its model and answer
-# /health: 120 × 5 s. A 27B model across two cards takes a minute or two.
-inference_health_retries: 120
-inference_health_delay: 5

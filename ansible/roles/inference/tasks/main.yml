@@ -1,14 +1,14 @@
 ---
-# llama.cpp serving as systemd instances of one template, inference@<name>,
-# each run by /etc/inference/<name>.sh. The instances are this node's
-# inference_instances (node-config nonint set-instances); the build is
-# llama_cpp_version for this node's cards and CUDA toolkit; the API key is
-# kept on CT 100. See docs/roles/inference.md.
+# The base an NVIDIA node serves models on: the inference user and ai group,
+# /etc/inference, the inference@ unit template, llama.cpp llama_cpp_version
+# built for this node's cards and CUDA toolkit, and the API key, kept on CT
+# 100. See docs/roles/inference.md.
 #
-# Adopts what orca and owl were built with by hand: the inference user, the
-# ai group, /etc/inference, /srv/ai-models and the key. It never deletes
-# anything: an old build, a script it doesn't manage, or another app's files
-# are reported and left alone.
+# The models themselves are run by hand: each /etc/inference/<name>.sh is
+# written by a person, and this role never writes, starts, stops or restarts
+# an instance. It adopts what orca and owl were built with (the user, the
+# group, the directories, the key) and deletes nothing: old builds and every
+# script are reported and left alone.
 
 - name: Require a stack for the build
   ansible.builtin.assert:
@@ -42,8 +42,8 @@
     # an account made by hand keeps whatever it has.
     create_home: false
 
-# setgid so files made here belong to ai. The ai group can read, not write:
-# the scripts are rendered here, and an edit by hand would be put back.
+# setgid so files made here belong to ai. The ai group reads; writing a
+# script takes sudo, since the directory also holds the key.
 - name: Create the config directory
   ansible.builtin.file:
     path: "{{ inference_etc }}"
@@ -74,25 +74,8 @@
 - name: Require the model store
   ansible.builtin.assert:
     that: inference_models.stat.isdir | default(false)
-    fail_msg: "{{ inference_models_dir }} is missing on {{ inventory_hostname }}; stage the models first (docs/roles/inference.md)."
+    fail_msg: "{{ inference_models_dir }} is missing on {{ inventory_hostname }}; create it and stage the models (docs/roles/inference.md)."
     quiet: true
-  when: inference_instances | length > 0
-
-- name: Look for each instance's model
-  ansible.builtin.stat:
-    path: "{{ inference_models_dir }}/{{ item.model }}"
-  loop: "{{ inference_instances }}"
-  loop_control:
-    label: "{{ item.name }}: {{ item.model }}"
-  register: inference_model_files
-
-- name: Require each instance's model
-  ansible.builtin.assert:
-    that: _missing | length == 0
-    fail_msg: "Missing in {{ inference_models_dir }}: {{ _missing | join(', ') }}. Stage them, then run again."
-    quiet: true
-  vars:
-    _missing: "{{ inference_model_files.results | rejectattr('stat.exists') | map(attribute='item.model') | list }}"
 
 # --- Build -------------------------------------------------------------------------
 
@@ -227,8 +210,10 @@
   when: inference_key | length > 0
   no_log: true
 
-# --- Unit + instances ----------------------------------------------------------------
+# --- Unit ------------------------------------------------------------------------------
 
+# The template every hand-run instance uses. A change reloads systemd only:
+# running instances pick it up when someone restarts them.
 - name: Install the inference@ unit
   ansible.builtin.copy:
     src: inference@.service
@@ -239,73 +224,28 @@
   register: inference_unit
   notify: reload systemd
 
-- name: Write each instance's script
-  ansible.builtin.template:
-    src: inference.sh.j2
-    dest: "{{ inference_etc }}/{{ item.name }}.sh"
-    owner: root
-    group: ai
-    mode: "0755"
-  loop: "{{ inference_instances }}"
-  loop_control:
-    label: "{{ item.name }}"
-  register: inference_scripts
-
-- name: Apply a unit change before starting anything
-  ansible.builtin.meta: flush_handlers
-
-- name: Enable and start each instance
-  ansible.builtin.systemd:
-    name: "inference@{{ item.name }}"
-    enabled: true
-    state: started
-  loop: "{{ inference_instances }}"
-  loop_control:
-    label: "{{ item.name }}"
-  register: inference_started
-
-# One restart per instance, and only when what it runs changed: its script
-# (a new build or new flags), the unit, or the key. A start just now counts.
-- name: Restart instances whose script, unit or key changed
-  ansible.builtin.systemd:
-    name: "inference@{{ item.item.name }}"
-    state: restarted
-  loop: "{{ inference_scripts.results }}"
-  loop_control:
-    label: "{{ item.item.name }}"
-  when:
-    - item is changed or inference_unit is changed or inference_key_installed is changed
-    - not (inference_started.results | selectattr('item.name', 'equalto', item.item.name) | first) is changed
-  register: inference_restarted
-
-- name: Wait for each instance to answer /health
-  ansible.builtin.uri:
-    url: "http://127.0.0.1:{{ item.port }}/health"
-    timeout: 5
-  register: inference_health
-  until: inference_health.status | default(0) == 200
-  retries: "{{ inference_health_retries }}"
-  delay: "{{ inference_health_delay }}"
-  loop: "{{ inference_instances }}"
-  loop_control:
-    label: "{{ item.name }} :{{ item.port }}"
-  when: not ansible_check_mode
-
 # --- Report ----------------------------------------------------------------------
 
-- name: Find scripts this role doesn't manage
+- name: List the instance scripts
   ansible.builtin.find:
     paths: "{{ inference_etc }}"
     patterns: "*.sh"
   register: inference_all_scripts
 
+- name: List the inference@ units systemd knows
+  ansible.builtin.command: systemctl list-units --all --plain --no-legend 'inference@*'
+  register: inference_units
+  changed_when: false
+  check_mode: false
+
 - name: Report
   ansible.builtin.debug:
     msg:
-      - "llama.cpp {{ llama_cpp_version }} for sm{{ inference_cuda_arch }}, CUDA {{ nvidia_stack_def.toolkit.version }}: {{ inference_build_dir }}"
-      - "Instances: {{ inference_instances | map(attribute='name') | join(', ') or 'none' }}"
+      - "llama.cpp {{ llama_cpp_version }} for sm{{ inference_cuda_arch }}, CUDA {{ nvidia_stack_def.toolkit.version }}: {{ inference_build_dir }}/bin/llama-server"
       - "Key: {{ 'adopted from the node into CT 100' if inference_key_adopted | bool else 'from CT 100' }}"
-      - "Not managed here, left alone: {{ _others | join(', ') or 'nothing' }}"
+      - "Scripts, run by hand: {{ inference_all_scripts.files | map(attribute='path') | map('basename') | sort | join(', ') or 'none' }}"
+      - "Units: {{ inference_units.stdout_lines | map('split') | map('first') | zip(inference_units.stdout_lines | map('split') | map(attribute=3)) | map('join', ' ') | join('; ') or 'none' }}"
+      - "{{ _restart if _changed else 'Nothing for the running instances to pick up.' }}"
   vars:
-    _managed: "{{ inference_instances | map(attribute='name') | map('regex_replace', '$', '.sh') | list }}"
-    _others: "{{ inference_all_scripts.files | map(attribute='path') | map('basename') | reject('in', _managed) | list }}"
+    _changed: "{{ (['unit'] if inference_unit is changed else []) + (['key'] if inference_key_installed is changed else []) }}"
+    _restart: "The {{ _changed | join(' and ') }} changed: restart the running instances when convenient (systemctl restart inference@<name>)."
