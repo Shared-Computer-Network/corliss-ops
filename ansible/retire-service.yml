@@ -11,8 +11,9 @@
 # rename-service.yml is the other.
 #
 # Run it once per cluster, after checking out the release that drops the
-# service, while its container is still running (so its monitoring agent can be
-# stopped before its Beszel system is deleted). Then destroy the container on
+# service, ideally while its container is still running, so its monitoring
+# agent can be stopped before its Beszel system is deleted. A container already
+# destroyed is fine: the agent stop is skipped as unreachable. Then destroy the container on
 # the Proxmox host and drop whatever the service kept elsewhere, as that
 # release's notes say: this playbook touches no container and no database.
 #
@@ -24,8 +25,8 @@
 # Safe to re-run. Once local.yml has nothing under the name it says so, and the
 # Garage and Beszel steps find nothing to delete.
 #
-# Every play is any_errors_fatal: a failure in one must stop the plays after
-# it, which run on other hosts and would otherwise carry on.
+# Every play but the agent stop is any_errors_fatal: a failure in one must stop
+# the plays after it, which run on other hosts and would otherwise carry on.
 
 - name: Check the retirement and find what to remove
   hosts: localhost
@@ -78,10 +79,16 @@
 # Matches no host once local.yml no longer records the name, so a re-run skips
 # it. Unreachable is tolerated: a container already destroyed has no agent left
 # to re-enroll.
+#
+# NOT any_errors_fatal. Combined with it, an ignored unreachable host still
+# ends the whole run after this play: the Beszel and local.yml plays never
+# start, and the recap shows only localhost and this host. Production hit that
+# on the first retirement, where the CT had been destroyed first. Without it,
+# a host that is reachable but fails the stop still fails here, and the
+# remaining plays run on their own hosts.
 - name: Stop the service's monitoring agent
   hosts: "{{ service }}"
   gather_facts: false
-  any_errors_fatal: true
   ignore_unreachable: true
   tasks:
     - name: Stop beszel-agent
