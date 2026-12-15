@@ -194,13 +194,32 @@ Reading the usage chart: `intel_gpu_top` reports the card's **Compute** engine
 class, averaged over the card's compute engines. One llama.cpp stream that
 keeps the card fully busy reads about **25%**, not 100%.
 
-**No GPU temperatures.** The i915 driver exposes energy only, not
-temperatures, so Beszel has nothing to read. Use `sudo xpu-smi stats -d 0` on
-the node when you need them. A Beszel collector that reads `xpu-smi` is the
-fix, and it belongs upstream. Until then, nothing here polls `xpu-smi`: polling it
-every few seconds keeps the card out of idle (about 60 W instead of 30 to 36 W),
-and it can hang if the card wedges. `intel_gpu_top` at Beszel's 3.3 s doesn't:
-on mink the card idled at 28 W with it running.
+**GPU temperatures** are in the Temperature chart, one set per card:
+
+| Sensor | What it is |
+| ------ | ---------- |
+| `xpu0_gt` | The hottest point in the compute engines (GT). Level Zero Sysman reports this value as the GPU temperature. |
+| `xpu0_tile` | The hottest point anywhere on the tile, usually a few degrees above `gt`. |
+| `xpu0_hbm` | The hottest memory (HBM) stack. Level Zero Sysman reports this value as the memory temperature. |
+
+The i915 driver reports energy only, not temperatures. So `scn-pvc-temps`
+reads them every 30 s from the card's PMT telemetry
+(`/sys/class/intel_pmt/telem*/telem`): the same place Intel's Level Zero
+Sysman, and so `xpu-smi`, reads them on this card. Beszel reads temperatures
+from `/sys/class/hwmon`, so the script writes them into a copy of that,
+`/run/scn-sensors`, which the agent reads instead (`SYS_SENSORS`). The copy
+links to every real sensor, so the CPU and NVMe temperatures stay. The
+dashboard's single temperature is the hottest sensor, which is now usually the
+GPU.
+
+If the card stops answering, its `xpu0_*` sensors disappear, rather than
+showing an old value. They come back on the next good read.
+
+Nothing here polls `xpu-smi`. Polling it every few seconds keeps the card out
+of idle (about 60 W instead of 30 to 36 W), and it can hang if the card wedges.
+Two things do run all the time, and neither keeps the card awake: `intel_gpu_top`
+at Beszel's 3.3 s (the card idled at 28 W on mink), and the PMT read every 30 s,
+which is a plain file read.
 
 What the play changes on the node (`roles/intel_xpu/tasks/monitor_agent.yml`):
 
@@ -208,9 +227,11 @@ What the play changes on the node (`roles/intel_xpu/tasks/monitor_agent.yml`):
 - It adds a drop-in, `/etc/systemd/system/beszel-agent.service.d/intel-gpu.conf`.
   This gives the agent `CAP_PERFMON`: Ubuntu's `perf_event_paranoid=4` shuts
   i915's perf counters to everyone else, and without them `intel_gpu_top`
-  crashes. The drop-in also sets `GPU_COLLECTOR` when the collector isn't
-  `auto`.
-- It restarts the agent, only when one of those two changed.
+  crashes. The drop-in also sets `SYS_SENSORS=/run/scn-sensors`, starts the
+  agent after `scn-pvc-temps`, and sets `GPU_COLLECTOR` when the collector
+  isn't `auto`.
+- It installs `scn-pvc-temps` (in `/usr/local/sbin`) and its 30 s timer.
+- It restarts the agent, only when the package or the drop-in changed.
 
 It leaves the agent's own unit alone, so reinstalling the agent from the
 printed script keeps the drop-in.
@@ -241,6 +262,8 @@ the machine comes back on its own.
 | A Monitoring Agents run says a host "gets no agent this run" | The hub was not answering. Check the `beszel` row, provision `beszel` if needed, then run it again |
 | The Updates count looks stale | On that machine: `systemctl list-timers apt-lists-refresh.timer` (on the host, `pve-daily-update.timer`) |
 | No alert email arrives | `scn-config nonint show-smtp` should show a relay and a recipient. Then provision `beszel`. The hub's log names the failure: `ssh root@10.1.1.123 'journalctl -u beszel -n 30 --no-pager'` (**CT 100**) |
+| An Intel Max node has no `xpu0_*` temperatures | On the node: `systemctl status scn-pvc-temps.timer`, then `sudo /usr/local/sbin/scn-pvc-temps` (it says why a card gave nothing) and `ls /run/scn-sensors/class/hwmon/`. No `hwmon-xpu0` means the card's PMT telemetry isn't there: `ls /sys/class/intel_pmt/` |
+| An Intel Max node has no temperatures at all | The agent reads them from `/run/scn-sensors`. Run `sudo /usr/local/sbin/scn-pvc-temps` on the node to rebuild it, then check `systemctl status scn-pvc-temps.timer` |
 | An Intel Max node's GPU usage is flat 0% | On the node: `systemctl show -p AmbientCapabilities beszel-agent` should list `cap_perfmon`. If not, run `inference.yml --limit <node> --tags monitor_agent` on CT 100. If it does, `systemctl cat beszel-agent \| grep GPU_COLLECTOR` should show nothing: `GPU_COLLECTOR=intel_sysfs` has no usage, see [Intel Max 1100 nodes](#intel-max-1100-nodes). Then `sudo journalctl -u beszel-agent -n 50 \| grep -i gpu` |
 | A machine appears twice | An old row from before a reinstall under another name. Delete the one that is down |
 | You can't sign in | `cat /root/.zai-secrets/beszel_admin_password` on CT 100. A provision of `beszel` resets the login if it drifted |

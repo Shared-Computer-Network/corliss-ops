@@ -1,0 +1,147 @@
+#!/usr/bin/python3
+# Managed by corliss-ops (roles/intel_xpu).
+# SCN: Max 1100 temperatures for the Beszel agent, from PMT telemetry.
+#
+# i915's hwmon has energy and power only, so Beszel, which reads temperatures
+# from <sys>/class/hwmon/hwmon*/temp*_input, sees none for the card. The card
+# reports them in PMT telemetry (/sys/class/intel_pmt/telemN/telem), which is
+# where Level Zero Sysman, and so xpu-smi, reads them on PVC: a uint32 in
+# degrees C at the node's offset plus a fixed key offset, for these GUIDs
+# (intel/compute-runtime, sysman_product_helper_pvc.cpp). A plain file read:
+# no xpu-smi, no daemon.
+#
+# The agent is pointed (SYS_SENSORS) at a mirror of /sys/class/hwmon under
+# /run/scn-sensors: a link to every real chip, rebuilt each run because hwmon
+# numbers change across boots, plus one chip per card, hwmon-xpuN, named xpuN
+# with gt, tile and hbm temperatures. Beszel shows them as xpu0_gt and so on.
+#
+#   scn-pvc-temps             rebuild the mirror and write the temperatures
+#   scn-pvc-temps --drop-gpu  remove the card chips, keep the links (on failure)
+#
+# A value that isn't 1-149 C (a wedged card reads 0xffffffff) is dropped, and
+# a card with no valid value loses its chip, so nothing stale is shown.
+import glob
+import os
+import shutil
+import struct
+import sys
+
+ROOT = "/run/scn-sensors"
+HWMON = os.path.join(ROOT, "class", "hwmon")
+SYS_HWMON = "/sys/class/hwmon"
+PVC_GUIDS = {"0xb15a0edc", "0xb15a0edd", "0xb15a0ede"}
+# label: key offsets. hbm is the hottest stack, as Sysman reports memory; a
+# stack that reads 0 (absent) is ignored.
+KEYS = {"gt": [52], "tile": [44], "hbm": [28, 36, 300, 308]}
+GPU_PREFIX = "hwmon-xpu"
+
+
+def write(path, text):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text + "\n")
+    os.replace(tmp, path)
+
+
+def link_real_chips():
+    real = set(os.listdir(SYS_HWMON)) if os.path.isdir(SYS_HWMON) else set()
+    for entry in os.listdir(HWMON):
+        path = os.path.join(HWMON, entry)
+        if os.path.islink(path) and entry not in real:
+            os.unlink(path)
+    for entry in real:
+        target = os.path.realpath(os.path.join(SYS_HWMON, entry))
+        path = os.path.join(HWMON, entry)
+        if os.path.islink(path) and os.readlink(path) == target:
+            continue
+        if os.path.lexists(path):
+            os.unlink(path)
+        os.symlink(target, path)
+
+
+def pci_address(telem_dir):
+    # The PCI function the telemetry hangs off, for a stable card order.
+    parts = [p for p in os.path.realpath(telem_dir).split("/") if p.count(":") == 2]
+    return parts[-1] if parts else telem_dir
+
+
+def pvc_telem_dirs():
+    found = []
+    for d in glob.glob("/sys/class/intel_pmt/telem*"):
+        try:
+            with open(os.path.join(d, "guid")) as f:
+                guid = f.read().strip()
+        except OSError:
+            continue
+        if guid in PVC_GUIDS:
+            found.append(d)
+    return sorted(found, key=pci_address)
+
+
+def read_temps(telem_dir):
+    with open(os.path.join(telem_dir, "offset")) as f:
+        base = int(f.read().strip(), 0)
+    temps = {}
+    with open(os.path.join(telem_dir, "telem"), "rb") as f:
+        for label, offsets in KEYS.items():
+            values = []
+            for off in offsets:
+                f.seek(base + off)
+                raw = f.read(4)
+                if len(raw) == 4:
+                    (v,) = struct.unpack("<I", raw)
+                    if 0 < v < 150:
+                        values.append(v)
+            if values:
+                temps[label] = max(values)
+    return temps
+
+
+def write_chip(index, temps):
+    chip = os.path.join(HWMON, f"{GPU_PREFIX}{index}")
+    os.makedirs(chip, exist_ok=True)
+    write(os.path.join(chip, "name"), f"xpu{index}")
+    for n, label in enumerate(KEYS, start=1):
+        inp = os.path.join(chip, f"temp{n}_input")
+        if label in temps:
+            write(os.path.join(chip, f"temp{n}_label"), label)
+            write(inp, str(temps[label] * 1000))
+        elif os.path.exists(inp):
+            os.unlink(inp)
+
+
+def drop_gpu_chips(keep=()):
+    for path in glob.glob(os.path.join(HWMON, GPU_PREFIX + "*")):
+        if os.path.basename(path) not in keep:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def main():
+    os.makedirs(HWMON, exist_ok=True)
+    if sys.argv[1:] == ["--drop-gpu"]:
+        drop_gpu_chips()
+        return 0
+    link_real_chips()
+    kept = set()
+    failed = False
+    for index, telem_dir in enumerate(pvc_telem_dirs()):
+        try:
+            temps = read_temps(telem_dir)
+        except (OSError, ValueError) as e:
+            print(f"scn-pvc-temps: {telem_dir}: {e}", file=sys.stderr)
+            temps, failed = {}, True
+        if temps:
+            write_chip(index, temps)
+            kept.add(f"{GPU_PREFIX}{index}")
+        else:
+            failed = True
+    drop_gpu_chips(keep=kept)
+    if failed:
+        print("scn-pvc-temps: a card gave no valid temperature; its sensors are removed", file=sys.stderr)
+    # The links are what keep the agent's other temperatures, so a card that
+    # reads nothing is reported, not a failure of the unit.
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

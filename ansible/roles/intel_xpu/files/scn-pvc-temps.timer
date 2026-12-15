@@ -1,0 +1,11 @@
+# Managed by corliss-ops (roles/intel_xpu).
+[Unit]
+Description=SCN: Max 1100 temperatures for the Beszel agent, every 30 s
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
