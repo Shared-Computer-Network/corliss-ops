@@ -95,6 +95,7 @@
 - name: List the stack's packages
   ansible.builtin.set_fact:
     _driver_pkgs: "{{ ['linux-headers-amd64'] + (_stack.driver | dict2items | map(attribute='key') | zip(_stack.driver.values()) | map('join', '=') | list) }}"
+    _pin_pkgs: "{{ (_stack.pin_packages | default({})) | dict2items | map(attribute='key') | zip((_stack.pin_packages | default({})).values()) | map('join', '=') | list }}"
     _toolkit_pkgs: "{{ _stack.toolkit.packages | dict2items | map(attribute='key') | zip(_stack.toolkit.packages.values()) | map('join', '=') | list }}"
 
 # apt-get -s only simulates, as root so it reads the same state the install
@@ -102,7 +103,7 @@
 # say what, rather than find out on a production node.
 - name: Simulate the install
   ansible.builtin.command:
-    argv: "{{ ['apt-get', '-s', '-o', 'Dpkg::Options::=--force-confold', 'install'] + _driver_pkgs + _toolkit_pkgs }}"
+    argv: "{{ ['apt-get', '-s', '-o', 'Dpkg::Options::=--force-confold', 'install'] + _driver_pkgs + _pin_pkgs + _toolkit_pkgs }}"
   register: nvidia_simulate
   changed_when: false
   check_mode: false
@@ -129,6 +130,14 @@
     name: "{{ _driver_pkgs }}"
     state: present
   notify: reboot
+
+# The driver's pin, where the stack holds it with a package: no module
+# changes, so no reboot.
+- name: Install the driver's pinning package
+  ansible.builtin.apt:
+    name: "{{ _pin_pkgs }}"
+    state: present
+  when: _pin_pkgs | length > 0
 
 - name: Hold the driver
   ansible.builtin.dpkg_selections:

@@ -28,8 +28,11 @@ nvidia_stacks:
     driver:
       nvidia-open: "620.70.10-1"
       cuda-drivers: "620.70.10-1"
+    # NVIDIA's pinning package holds the driver on this release (an apt
+    # preferences file), so nothing more to hold. Installed on its own: it
+    # changes no module, so it never reboots the node.
+    pin_packages:
       nvidia-driver-pinning-620.70.10: "620.70.10-1"
-    # The pinning package holds the driver; nothing more to hold.
     hold: []
     toolkit:
       version: "13.5"
@@ -61,4 +64,4 @@ nvidia_stacks:
 # The node's stack, and what node-facts.yml and node-health.yml check against
 # (the same keys the Intel group sets in intel_xpu_nodes.yml).
 nvidia_stack_def: "{{ nvidia_stacks[nvidia_stack] if nvidia_stack is defined else {} }}"
-gpu_stack_pins: "{{ (nvidia_stack_def.driver | default({})) | combine(nvidia_stack_def.toolkit.packages | default({})) }}"
+gpu_stack_pins: "{{ (nvidia_stack_def.driver | default({})) | combine(nvidia_stack_def.pin_packages | default({}), nvidia_stack_def.toolkit.packages | default({})) }}"

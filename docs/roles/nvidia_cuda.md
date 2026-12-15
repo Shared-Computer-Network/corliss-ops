@@ -49,6 +49,7 @@ change never does.
 | Simulate the install | `command: apt-get -s install …` (`check_mode: false`) | What apt would do, as root, without doing it. |
 | Refuse an install that would remove packages | `assert` | Any `Remv` line fails the run with the names. This guard is what makes the role safe on a hand-built node. |
 | Install the driver and kernel headers | `apt`, notifies `reboot` | The headers metapackage follows `linux-image-amd64`, so DKMS builds the module for every kernel apt installs, including one not yet booted. |
+| Install the driver's pinning package | `apt` | `current`: NVIDIA's `nvidia-driver-pinning-<release>` (`pin_packages`), an apt preferences file that holds the driver on its release. Changes no module, so it never reboots. |
 | Hold the driver | `dpkg_selections` | `pascal`: so an `apt upgrade` can't move Debian's driver. `current` holds through NVIDIA's pinning package instead. |
 | Reboot now if the driver changed | `meta: flush_handlers` | The build after this needs the module loaded. |
 | Verify the NVIDIA driver loaded, show the GPUs | `command: nvidia-smi` | Fails the run if the driver doesn't answer. |
@@ -70,6 +71,7 @@ The stacks are in [`group_vars/nvidia_nodes.yml`](../../ansible/group_vars/nvidi
 | --- | ------- |
 | `repo_keyring_url`, `repo_keyring_sha256` | NVIDIA's keyring package (`current`). |
 | `driver` | Package → exact version. Installed together with `linux-headers-amd64`. |
+| `pin_packages` | Package → exact version: a package that holds the driver (`current`), installed apart from it so it never reboots. |
 | `hold` | Packages held with `dpkg` after the install. |
 | `toolkit.version`, `toolkit.path` | What builds and scripts name: never `/usr/local/cuda`. |
 | `toolkit.packages` | Package → exact version (`current`). |
