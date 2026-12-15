@@ -13,7 +13,7 @@
 # (the default) means intel_gpu_top. See docs/monitoring.md.
 #
 # Temperatures: i915's hwmon has none for this card, so scn-pvc-temps reads
-# them from PMT telemetry every 30 s into a mirror of /sys/class/hwmon, and
+# them from PMT telemetry every 10 s into a mirror of /sys/class/hwmon, and
 # SYS_SENSORS points the agent at it (see the script's header).
 #
 # Never a collector that polls xpu-smi: frequent polling keeps the card out of
@@ -44,7 +44,8 @@
   ansible.builtin.systemd:
     name: scn-pvc-temps.timer
     enabled: true
-    state: started
+    # Restarted when a unit changed, so a new interval takes effect now.
+    state: "{{ 'restarted' if xpu_temps_units is changed else 'started' }}"
     daemon_reload: "{{ xpu_temps_units is changed }}"
 
 # So the mirror exists before the agent is restarted onto it; the timer keeps

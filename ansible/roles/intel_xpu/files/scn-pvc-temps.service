@@ -7,9 +7,33 @@ ConditionPathExists=/usr/local/sbin/scn-pvc-temps
 Type=oneshot
 ExecStart=/usr/local/sbin/scn-pvc-temps
 # A read that hangs (a wedged card) is killed, and the card's sensors go, so
-# Beszel shows a gap rather than the last value.
-TimeoutStartSec=20
+# Beszel shows a gap rather than the last value. A good run takes well under
+# a second; the limit is under the timer's 10 s so a hung run ends first.
+TimeoutStartSec=8
 ExecStopPost=/bin/sh -c '[ "$SERVICE_RESULT" = success ] || exec /usr/local/sbin/scn-pvc-temps --drop-gpu'
-# It runs every 30 s: only warnings reach the journal, not each start and finish.
+# It runs every 10 s: only warnings reach the journal, not each start and finish.
 LogLevelMax=warning
 SyslogLevel=warning
+
+# It runs as root because the telemetry file is root's (0440), and root as its
+# owner reads it with no capability at all. So it gets none, and can write
+# only its own mirror. RuntimeDirectory makes /run/scn-sensors before the
+# sandbox goes up (ReadWritePaths would fail on a fresh boot, before the
+# directory exists), and Preserve keeps it after each run, because the agent
+# reads it between runs.
+RuntimeDirectory=scn-sensors
+RuntimeDirectoryPreserve=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
