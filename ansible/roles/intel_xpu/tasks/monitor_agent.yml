@@ -1,8 +1,11 @@
 ---
-# GPU usage and temperatures in Beszel for an Intel Max node. The agent itself is installed by
-# the script CT 100 prints (scn-config nonint print-monitor-agent-install),
-# which owns beszel-agent.service; this adds only a drop-in beside it, so the
-# two never write the same file. Alone: inference.yml --tags monitor_agent.
+# GPU usage and temperatures in Beszel for an Intel Max node. The agent itself
+# is installed by the monitor_agent role, which owns beszel-agent.service and
+# runs after this role in inference.yml's Intel play; this adds only a drop-in
+# beside it, so the two never write the same file. A change here notifies that
+# role's handlers, so the drop-in and the agent's own changes share one
+# restart, at the role's flush. Alone: inference.yml --tags monitor_agent
+# (node-config nonint apply-monitor-agent <node>).
 #
 # Beszel 0.21.2 runs one collector per GPU vendor, and with GPU_COLLECTOR unset
 # it picks intel_gpu_top as soon as it is on PATH, ahead of intel_sysfs. On a
@@ -23,7 +26,8 @@
   ansible.builtin.apt:
     name: intel-gpu-tools
     state: present
-  register: xpu_gpu_tools
+  # The agent looks for intel_gpu_top only when it starts.
+  notify: restart beszel-agent
 
 - name: Install scn-pvc-temps
   ansible.builtin.copy:
@@ -86,28 +90,6 @@
       {% if beszel_gpu_collector != 'auto' %}
       Environment=GPU_COLLECTOR={{ beszel_gpu_collector }}
       {% endif %}
-  register: xpu_agent_dropin
-
-- name: Look for the agent's unit
-  ansible.builtin.stat:
-    path: /etc/systemd/system/beszel-agent.service
-  register: xpu_agent_unit
-
-# The agent looks for intel_gpu_top only when it starts, so a new package
-# restarts it too.
-- name: Restart the agent with the drop-in
-  ansible.builtin.systemd:
-    name: beszel-agent.service
-    state: restarted
-    daemon_reload: true
-  when:
-    - xpu_agent_unit.stat.exists
-    - xpu_gpu_tools is changed or xpu_agent_dropin is changed
-
-- name: Say when the agent isn't installed yet
-  ansible.builtin.debug:
-    msg: >-
-      beszel-agent is not installed on {{ inventory_hostname }}. The drop-in is
-      in place and applies when the script from
-      scn-config nonint print-monitor-agent-install {{ inventory_hostname }} starts it.
-  when: not xpu_agent_unit.stat.exists
+  notify:
+    - reload systemd
+    - restart beszel-agent

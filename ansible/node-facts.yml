@@ -12,7 +12,7 @@
 # and zai-backup takes the directory along with the config. A record says:
 # this node, on this date, had this config (its inventory entry), this
 # corliss-ops version, this kernel and these packages held, these GPUs, this
-# driver, and this serving unit. See ADR-0014.
+# driver, this serving unit, and this monitoring agent. See ADR-0014.
 #
 # Read-only on the node: every probe is changed_when false and failed_when
 # false, so a missing tool (no driver yet, no pciutils) is recorded as missing
@@ -104,6 +104,29 @@
           {{ dict(serving_show.stdout_lines | default([]) | select('search', '=')
                   | map('split', '=', 1)) }}
 
+    # The Beszel agent (roles/monitor_agent): its unit, the name it enrolled
+    # with and whether its fingerprint is the one this registration gives it.
+    # A different fingerprint means the agent enrolled under another name, and
+    # installing the agent under this one would start a new record in the hub.
+    # Only the SYSTEM_NAME line is read: the env file also holds the token.
+    - name: Read the monitoring agent's state
+      ansible.builtin.command: systemctl show beszel-agent -p LoadState -p ActiveState
+      register: agent_show
+      changed_when: false
+      failed_when: false
+
+    - name: Read the name the monitoring agent enrolled with
+      ansible.builtin.command: grep -m1 '^SYSTEM_NAME=' /etc/beszel-agent.env
+      register: agent_name
+      changed_when: false
+      failed_when: false
+
+    - name: Read the monitoring agent's fingerprint
+      ansible.builtin.command: cat /var/lib/beszel-agent/fingerprint
+      register: agent_fp
+      changed_when: false
+      failed_when: false
+
     - name: Ask the serving unit for its health
       ansible.builtin.uri:
         url: "http://127.0.0.1:{{ serving_port }}/health"
@@ -122,6 +145,7 @@
           config: "{{ hostvars[inventory_hostname] | dict2items | selectattr('key', 'in', node_config_keys) | items2dict }}"
           os: "{{ ansible_distribution }} {{ ansible_distribution_version }}"
           kernel: "{{ ansible_kernel }}"
+          arch: "{{ ansible_architecture }}"
           held: "{{ held.stdout_lines | default([]) }}"
           pci_display: "{{ pci_display.stdout_lines | default([]) }}"
           pci_gpus: "{{ pci_display.stdout_lines | default([]) | select('search', _vendor_pattern) | list if _vendor_id else [] }}"
@@ -134,7 +158,15 @@
             enabled: "{{ serving_state.UnitFileState | default('') }}"
             active: "{{ serving_state.ActiveState | default('') }}"
             health: "{{ serving_health.status | default(none) }}"
+          monitor_agent:
+            installed: "{{ _agent_state.LoadState | default('') == 'loaded' }}"
+            active: "{{ _agent_state.ActiveState | default('') }}"
+            system_name: "{{ (agent_name.stdout | default('')).split('=', 1)[1] | default(none) if agent_name.rc | default(1) == 0 else none }}"
+            fingerprint_matches: "{{ ((agent_fp.stdout | trim) == monitor_agent_fingerprint) if agent_fp.rc | default(1) == 0 else none }}"
       vars:
+        _agent_state: >-
+          {{ dict(agent_show.stdout_lines | default([]) | select('search', '=')
+                  | map('split', '=', 1)) }}
         _vendor_id: "{{ gpu_pci_vendor_ids[gpu_vendor] | default('') if gpu_vendor is defined else '' }}"
         _vendor_pattern: "\\[{{ _vendor_id }}:[0-9a-f]{4}\\]"
         _xpu_devices: >-
@@ -185,4 +217,13 @@
           - "Held: {{ node_record.held | join(', ') if node_record.held else 'nothing' }}"
           - "Failed units: {{ node_record.failed_units | join(', ') if node_record.failed_units else 'none' }}"
           - "{{ serving_unit }}: {{ (node_record.serving.active ~ ', health ' ~ (node_record.serving.health | default('-', true))) if node_record.serving.loaded else 'not installed' }}"
+          - >-
+            beszel-agent: {{ 'not installed' if not _agent.installed else
+               (_agent.active ~ ' as "' ~ (_agent.system_name or '?') ~ '", '
+                ~ ('fingerprint matches' if _agent.fingerprint_matches
+                   else 'no fingerprint yet' if _agent.fingerprint_matches is none
+                   else 'NOT the fingerprint for ' ~ inventory_hostname ~ ': register the node as "'
+                        ~ (_agent.system_name or '?') ~ '" to keep its history in the hub')) }}
           - "Written to {{ facts_dir }}/{{ inventory_hostname }}/latest.json"
+      vars:
+        _agent: "{{ node_record.monitor_agent }}"

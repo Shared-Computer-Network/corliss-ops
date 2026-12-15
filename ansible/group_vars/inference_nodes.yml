@@ -26,3 +26,11 @@ gpu_stack_packages:
     - intel-opencl-icd
     - libze-dev
     - libigc-dev
+
+# The Beszel agent (roles/monitor_agent, the last role of each node play in
+# inference.yml) dials the hub through the proxy's public route: the nodes are
+# on the LAN and the hub only on vmbr1, which is why the edge leaves
+# /api/beszel/agent-connect open. On a cluster whose edge listens on another
+# port (Ronchamp's :8443) this URL would need that port; no such cluster has
+# an inference node.
+monitor_agent_hub_url: "https://{{ beszel_host }}"

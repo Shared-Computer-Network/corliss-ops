@@ -26,8 +26,6 @@ monitor_agent_download_dir: /opt/beszel-agent
 # The agent's DATA_DIR: only its fingerprint file. The unit's only writable path.
 monitor_agent_data_dir: /var/lib/beszel-agent
 
-# What the hub knows this machine by. Written to the data dir rather than left
-# to the agent, which derives one from the machine id, so a rebuilt CT
-# reattaches to its old system record (and its history) instead of leaving a
-# stale "down" twin beside a new one. 48 hex characters, the agent's own format.
-monitor_agent_fingerprint: "{{ ((cluster_domain ~ '/' ~ inventory_hostname) | hash('sha256'))[:48] }}"
+# What the hub knows this machine by, monitor_agent_fingerprint, is in
+# group_vars/all/main.yml: node-facts.yml compares a node's existing agent
+# against the same value.

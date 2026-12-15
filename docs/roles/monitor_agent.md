@@ -1,18 +1,18 @@
 # Role: `monitor_agent`
 
-Installs the [Beszel](https://beszel.dev) **agent** natively on the control node
-and every service container, so each one reports its metrics and its pending
-apt updates to the [`beszel`](beszel.md) hub. It also adds a daily apt list
-refresh, without which the updates count goes stale. The same agent goes on the
-Proxmox host and the inference nodes through a script (below).
+Installs the [Beszel](https://beszel.dev) **agent** natively on the control node,
+every service container and every registered inference node, so each one
+reports its metrics and its pending apt updates to the [`beszel`](beszel.md)
+hub. It also adds a daily apt list refresh, without which the updates count
+goes stale. The same agent goes on the Proxmox host through a script (below).
 
 How to use the monitor day to day, as an admin: [Using the system
 monitor](../monitoring.md).
 
 - **Source:** [`ansible/roles/monitor_agent/`](../../ansible/roles/monitor_agent/)
-- **Applied by:** [`monitor-agent.yml`](../../ansible/monitor-agent.yml) (`hosts: service_containers:control_node`), which [`provision.yml`](../../ansible/provision.yml) imports after the hub's play. `scn-config`'s **Monitoring Agents** runs it on its own
-- **Target:** CT 100 (in place) and every service CT, over SSH. The Proxmox host and the inference nodes get the same agent from [`ansible/files/install-monitor-agent.sh`](../../ansible/files/install-monitor-agent.sh) (below)
-- **Intel Max nodes:** the [`intel_xpu`](intel_xpu.md) role adds a drop-in to this unit for GPU usage (`CAP_PERFMON`, `intel-gpu-tools`); see [Intel Max 1100 nodes](../monitoring.md#intel-max-1100-nodes)
+- **Applied by:** [`monitor-agent.yml`](../../ansible/monitor-agent.yml) (`hosts: service_containers:control_node`), which [`provision.yml`](../../ansible/provision.yml) imports after the hub's play. `scn-config`'s **Monitoring Agents** runs it on its own. On the inference nodes, [`inference.yml`](../../ansible/inference.yml), as the last role of each node play, tagged `monitor_agent`; `node-config nonint apply-monitor-agent <node>…` runs that tag alone (below)
+- **Target:** CT 100 (in place), every service CT, and every inference node (as `ansible`, with sudo), over SSH. The Proxmox host gets the same agent from [`ansible/files/install-monitor-agent.sh`](../../ansible/files/install-monitor-agent.sh) (below)
+- **Intel Max nodes:** the [`intel_xpu`](intel_xpu.md) role, which runs just before this one, adds a drop-in to this unit for GPU usage and temperatures (`CAP_PERFMON`, `intel-gpu-tools`, `SYS_SENSORS`) and notifies this role's handlers, so the two share one restart; see [Intel Max 1100 nodes](../monitoring.md#intel-max-1100-nodes)
 - **Tracking:** [zai-ops#3](https://github.com/Z-Space-Society/zai-ops/issues/3), steps 3 and 6 of six
 
 ## Purpose
@@ -29,6 +29,13 @@ the edge has a certificate for that name (Ronchamp, until #48). Plain HTTP on
 the bridge does not let something else pose as the hub: the agent checks the
 hub's signature against the hub key's public half (`KEY`) before it sends
 anything.
+
+Inference nodes are on the LAN, so they come in through the proxy instead, at
+`https://monitor.<domain>` (`monitor_agent_hub_url` in
+[`group_vars/inference_nodes.yml`](../../ansible/group_vars/inference_nodes.yml)).
+That's why the edge leaves `/api/beszel/agent-connect` open. A cluster whose
+edge listens on another port (Ronchamp's `:8443`) would need that port in the
+URL; no such cluster has inference nodes.
 
 Alerts are the [hub's](beszel.md#alerts); this role's playbook only ends by
 putting them on every system.
@@ -63,17 +70,20 @@ service's metrics history starts over.
 
 | Task | Module | Why |
 | ---- | ------ | --- |
-| Skip a service with no CTID | `meta: end_host` | No container to configure. The control node has no ctid by design and is never skipped for it. |
-| Check that the hub is up, or skip | `uri` (from CT 100), `debug`, `meta: end_host` | On a new cluster services are provisioned in CTID order and the hub comes late, so each one skips with a message here. Monitoring Agents installs them afterwards. |
+| Skip a service with no CTID | `meta: end_role` | No container to configure. The control node and the inference nodes have no ctid by design and are never skipped for it. `end_role`, not `end_host`: in a node play it ends only this role, and handlers already notified (the Intel drop-in) still run. |
+| Check that the hub is up, or skip | `uri` (from CT 100, at the hub's internal address, `check_mode: false`), `debug`, `meta: end_role` | On a new cluster services are provisioned in CTID order and the hub comes late, so each one skips with a message here. Monitoring Agents installs them afterwards. Asked at the internal address whatever URL the agent dials. Run in `--check` too, which would otherwise skip every host. A skipped node notes whether it has an agent, so the restart handler restarts only one that is there. |
+| Require amd64 (nodes) | `assert` | The pin is the amd64 build; an arm64 node (GX10) would get a binary that can't run. |
+| Refuse to re-enroll a node under a new name (nodes) | `slurp`, `assert` | A node that already has a fingerprint (from the old printed script, or an earlier run) must have the one for its registered name, or the hub would start a new record and leave the old one, with its history, down. Not checked on containers, which [`rename-service.yml`](../../ansible/rename-service.yml) re-enrolls on purpose. |
 | Create `beszel-agent` group + user, then the dirs | `group`, `user`, `file` | Unprivileged, no login shell. `/opt/beszel-agent` (root, the tarball) and `/var/lib/beszel-agent` (agent, `0700`). |
 | Download the release | `get_url` with `checksum: sha256:` | Named by version, so a replay downloads nothing and a bump fetches the new release. A mismatch fails the run. |
 | Install the binary | `unarchive` (`include: beszel-agent`) | Only when the download changed or the binary is missing. Notifies restart. |
 | Place the fingerprint | `copy` | Before the first start, so a rebuilt CT reattaches to its record (above). |
 | Write the env file | `template` (`0600 root`, `no_log`) | `HUB_URL`, `TOKEN`, `KEY`, `SYSTEM_NAME`, `DATA_DIR`, `DISABLE_SSH`. systemd reads it as root before dropping privileges. |
-| Install the unit, start + enable | `template`, `systemd` | Hardened; `Restart=on-failure` (see Notes). |
+| Install the unit | `template` | Hardened; `Restart=on-failure` (see Notes). |
 | Install the apt list refresh | `copy`, `systemd` | `apt-lists-refresh.timer`, daily with up to an hour's random delay, `Persistent=true`. See Notes for why not `APT::Periodic`. |
+| Apply pending restarts, then start + enable | `meta: flush_handlers`, `systemd` | Flushed before the start, so a new agent is started once (by the restart handler), not started and then restarted. |
 | Refresh the lists if a day old | `apt` (`cache_valid_time: 86400`) | A new CT gets current lists before the agent's first check, not whatever the template shipped. |
-| Smoke test | `uri` on the hub CT's `127.0.0.1`, `delegate_to: beszel` | Signs in as the superuser once per run (`run_once`, the token shared with every host, because the hub limits sign-ins per address and they all come from `127.0.0.1`) and waits until this host's system record is `up`. That proves the agent enrolled and reported, which `systemctl` can't. It does not wait for the updates count, which arrives on a later report. |
+| Smoke test | `uri` on the hub CT's `127.0.0.1`, `delegate_to: beszel`, `become: false` | Signs in as the superuser once per run (`run_once`, the token shared with every host, because the hub limits sign-ins per address and they all come from `127.0.0.1`) and waits until this host's system record is `up`. That proves the agent enrolled and reported, which `systemctl` can't. It does not wait for the updates count, which arrives on a later report. In `--check` it signs in but doesn't wait: nothing was restarted. |
 
 There is **no manifest**. The manifest key is the inventory name, so an agent
 manifest would overwrite the service's own `<service>.json`. Nothing reaches the
@@ -85,7 +95,7 @@ agent as a service either. Its version is `beszel_version`, which the hub's
 | Handler | Action |
 | ------- | ------ |
 | `reload systemd` | `systemd: daemon_reload=true` |
-| `restart beszel-agent` | `service: name=beszel-agent state=restarted` |
+| `restart beszel-agent` | `service: name=beszel-agent state=restarted`, unless the role skipped and there is no agent. Also notified by `intel_xpu`'s monitoring tasks. |
 
 ## Variables
 
@@ -97,15 +107,15 @@ In [`group_vars/all/main.yml`](../../ansible/group_vars/all/main.yml), shared wi
 | `beszel_port` / `beszel_superuser_email` / `beszel_superuser_password` | The hub's port and the superuser the smoke test signs in as. |
 | `beszel_agent_token` | Generated once in `/root/.zai-secrets/beszel_agent_token`. |
 | `beszel_hub_public_key` | Derived from `/root/.zai-secrets/beszel_hub_key` with `ssh-keygen -y`, so it always matches the hub's key. |
+| `monitor_agent_fingerprint` | 48 hex chars of `sha256(<domain>/<inventory name>)`: what the hub knows this machine by. Here rather than in the defaults because [`node-facts.yml`](../../ansible/node-facts.yml) checks a node's existing agent against it. |
 
 In [`defaults/main.yml`](../../ansible/roles/monitor_agent/defaults/main.yml):
 
 | Variable | Default | Meaning |
 | -------- | ------- | ------- |
-| `monitor_agent_url` / `monitor_agent_sha256` | the v`beszel_version` `beszel-agent_linux_amd64.tar.gz` | Bump the checksum with the version, taken from the release's `beszel_<version>_checksums.txt`. The host script and the node scripts read the same pin. |
-| `monitor_agent_hub_url` | `http://<beszel ansible_host>:<beszel_port>` | The hub over vmbr1. |
+| `monitor_agent_url` / `monitor_agent_sha256` | the v`beszel_version` `beszel-agent_linux_amd64.tar.gz` | Bump the checksum with the version, taken from the release's `beszel_<version>_checksums.txt`. The host script reads the same pin. |
+| `monitor_agent_hub_url` | `http://<beszel ansible_host>:<beszel_port>` | The hub over vmbr1. `https://<beszel_host>` on the inference nodes ([`group_vars/inference_nodes.yml`](../../ansible/group_vars/inference_nodes.yml)). |
 | `monitor_agent_data_dir` | `/var/lib/beszel-agent` | `DATA_DIR`: the fingerprint, and the unit's only writable path. |
-| `monitor_agent_fingerprint` | 48 hex chars of `sha256(<domain>/<inventory name>)` | What the hub knows this machine by. |
 
 ## The Proxmox host
 
@@ -138,29 +148,39 @@ host-config nonint install-monitor-agent [control-ctid]   # default 100
 
 ## Inference nodes
 
-The nodes are built by hand, so nothing enrolls them. CT 100 prints a
-self-contained install script instead:
+A registered node gets the agent from this role, as the last role of its play
+in [`inference.yml`](../../ansible/inference.yml). On its own, without the
+vendor roles (so also on a hand-built node such as orca or owl):
 
 ```sh
-scn-config nonint print-monitor-agent-install salmon > /root/salmon-agent.sh   # CT 100
+node-config nonint apply-monitor-agent --check mink   # CT 100: what it would change
+node-config nonint apply-monitor-agent mink           # install or adopt, then the alerts
 ```
 
-[`monitor-agent-install.yml`](../../ansible/monitor-agent-install.yml) writes it
-from `templates/monitor-agent-install.sh.j2`: a header with the inputs, then
-`ansible/files/install-monitor-agent.sh` unchanged, which reads them because the header
-sets `MONITOR_AGENT_PRESET=1`. The header holds the hub URL, the token, the hub
-key, the pins, the name, and this role's unit and timer as rendered by Ansible,
-so there is still one copy of each.
+That runs `inference.yml --limit mink --tags monitor_agent`, then
+`monitor-agent.yml --limit beszel` for the node's alerts. On an Intel Max node
+the tag also runs the [`intel_xpu`](intel_xpu.md) monitoring tasks first.
 
-- **The URL is `https://monitor.<domain>`**, the public route: the nodes are on
-  the LAN and the hub only on vmbr1. That's why `agent-connect` stays open at the
-  edge. A cluster whose edge listens on another port (Ronchamp's `:8443`) would
-  need that port in the URL; no such cluster has inference nodes.
-- **The script holds the agent token.** Copy it to the node, run it as root,
-  and delete both copies. Then run `scn-config nonint apply-monitor-agents
-  beszel` on CT 100 to put the node's alerts on.
-- The name must be the node's own: the play refuses a container's name, since
-  the hub knows a machine by its name and fingerprint.
+- **Adopting an agent from the old printed script.** The script wrote the same
+  files this role does, with the same fingerprint for the same name and domain,
+  so the first run changes only the env file (it gains the `# Ansible managed`
+  line) and restarts the agent once. The hub keeps the record and its history.
+  A second run reports `changed=0`.
+- **A node registered under another name than its agent used** fails before
+  anything changes (above). [`node-facts.yml`](../../ansible/node-facts.yml)
+  records the name the agent enrolled with and whether its fingerprint
+  matches, so Register and Collect facts say so first, and `node-config nonint
+  health` fails on it. Register the node under the agent's name to keep its
+  history.
+- **NVIDIA GPU stats** need nothing from this role: the agent finds
+  `nvidia-smi` on its `PATH` (systemd's default, which has `/usr/bin`) and
+  runs it as `beszel-agent`, which can open `/dev/nvidia*` at the driver's
+  default `0666`. Nothing checks either. A node whose driver didn't bring
+  `nvidia-smi` (on Debian it's a Recommends of `nvidia-driver`), or whose
+  device modes were tightened by hand, reports no GPU and no error. A named
+  gap until a node shows it.
+- **amd64 only.** The pin is one release asset; an arm64 node fails the
+  architecture check until the role carries a pin per architecture.
 
 ## Dependencies
 

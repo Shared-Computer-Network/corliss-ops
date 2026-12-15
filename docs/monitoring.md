@@ -27,7 +27,7 @@ There is one row per machine:
 | `proxy`, `postgres`, … `beszel` | each service container | automatically, when the container is provisioned |
 | `control` | CT 100, the control node | Monitoring Agents in `scn-config` |
 | the Proxmox host's name (`heron`) | the Proxmox host | `host-config nonint install-monitor-agent` |
-| `salmon`, `orca`, … | the inference nodes | a script printed on CT 100, run on the node |
+| `mink`, `orca`, … | the inference nodes | `node-config nonint apply-monitor-agent <node>`, or a full `inference.yml` run |
 
 ## Signing in
 
@@ -152,28 +152,46 @@ each way also gives the machine its alerts.
   It reads what it needs from CT 100, ends with `connected to …`, and puts the
   host's alerts on.
 
-- **An inference node:** on **CT 100**, print the node's install script:
+- **An inference node:** register it with `node-config` first. A full
+  `inference.yml` run on it installs the agent as its last step. To install
+  or update only the agent (**CT 100**):
 
   ```sh
-  scn-config nonint print-monitor-agent-install salmon > /root/salmon-agent.sh
+  node-config nonint apply-monitor-agent --check mink   # what it would change
+  node-config nonint apply-monitor-agent mink           # the agent, then its alerts
   ```
 
-  Copy it to the node and run it as root (`bash salmon-agent.sh`). Delete both
-  copies afterwards, because the script holds the agent token. Then, on CT 100,
-  run `scn-config nonint apply-monitor-agents beszel` to put the node's alerts
-  on. The node reaches the hub through `https://monitor.<domain>`, so the public
-  route must be working.
+  It runs `inference.yml --limit mink --tags monitor_agent`, which touches
+  nothing else on the node, then puts the node's alerts on. Name each node:
+  it never runs on all of them at once. The node reaches the hub through
+  `https://monitor.<domain>`, so the public route must be working. On an
+  **Intel Max node** the same run also sets up GPU usage and temperatures
+  ([below](#intel-max-1100-nodes)), with one agent restart for both. Run it
+  again whenever you like: it reports `changed=0` once the node is set up.
 
-  On an **Intel Max node**, then also run, on CT 100:
+- **A node whose agent came from the old printed script** (mink, orca, owl,
+  and any other node that ran it): the same command adopts it. It keeps
+  the node's row and history, rewrites only the env file and restarts the
+  agent once. First check that the node is registered under the name its
+  agent enrolled with (**CT 100**):
 
   ```sh
-  cd /opt/corliss-ops/ansible
-  ansible-playbook inference.yml --limit <node> --tags monitor_agent
+  node-config nonint collect-facts orca
   ```
 
-  It gives the agent GPU usage ([below](#intel-max-1100-nodes)). A full
-  `inference.yml` run on the node does the same. Run either one again
-  whenever you like: it reports `changed=0` once the node is set up.
+  The `beszel-agent:` line should say `fingerprint matches`. If it says `NOT
+  the fingerprint`, the agent enrolled as another name: `node-config nonint
+  remove orca`, register it again under the name the line shows, and check
+  again. Then:
+
+  ```sh
+  node-config nonint apply-monitor-agent --check orca   # expect only the env file to change
+  node-config nonint apply-monitor-agent orca
+  node-config nonint apply-monitor-agent orca           # changed=0
+  ```
+
+  This is how orca and owl move over. It runs only the agent's tasks, never
+  the driver or `llama-server` roles, which must not run on them.
 
 ## Intel Max 1100 nodes
 
@@ -186,7 +204,7 @@ per machine:
 | `intel_gpu_top` (default, `auto`) | yes | no: `intel_gpu_top` prints no power for this card | nothing |
 | `intel_sysfs` | always 0%: i915 has no `gpu_busy_percent` here | yes, from i915's energy counters | `node-config nonint set-gpu-collector <node> intel_sysfs` |
 
-After changing the setting, run `inference.yml --limit <node> --tags monitor_agent`
+After changing the setting, run `node-config nonint apply-monitor-agent <node>`
 to apply it (`auto` switches a node back). The two collectors name the GPU differently,
 so switching starts a new set of GPU charts, and the old ones stop.
 
@@ -239,10 +257,13 @@ What the play changes on the node (`roles/intel_xpu/tasks/monitor_agent.yml`):
   agent after `scn-pvc-temps`, and sets `GPU_COLLECTOR` when the collector
   isn't `auto`.
 - It installs `scn-pvc-temps` (in `/usr/local/sbin`) and its 10 s timer.
-- It restarts the agent, only when the package or the drop-in changed.
+- It restarts the agent only when the package or the drop-in changed, through
+  the [`monitor_agent`](roles/monitor_agent.md) role's handler. That role runs
+  next and installs or updates the agent, so the drop-in is in place before
+  the agent's one restart.
 
-It leaves the agent's own unit alone, so reinstalling the agent from the
-printed script keeps the drop-in.
+It leaves the agent's own unit alone: the unit is the `monitor_agent` role's,
+and the drop-in sits beside it.
 
 What this costs, knowingly:
 
@@ -284,10 +305,11 @@ the machine comes back on its own.
 
 | After | Do |
 | ----- | -- |
-| a `beszel_version` bump (a PR that changes it and the two checksums) | provision `beszel`, run Monitoring Agents, re-run `host-config nonint install-monitor-agent` on the host, and print and run a new script on each inference node |
+| a `beszel_version` bump (a PR that changes it and the two checksums) | provision `beszel`, run Monitoring Agents, re-run `host-config nonint install-monitor-agent` on the host, and run `node-config nonint apply-monitor-agent <node>` for each inference node |
 | a hub rebuild | run Monitoring Agents. The agents come back on their own, and this run puts their alerts back. The metrics history is gone |
 | a CT 100 rebuild | run Monitoring Agents, which reinstalls CT 100's own agent |
 | a container rebuild | nothing: provisioning reinstalls its agent, and it returns to its old row with its history |
+| an inference node rebuild | register it under the same name, then `node-config nonint apply-monitor-agent <node>`: it returns to its old row with its history |
 
 ## When something looks wrong
 
@@ -299,6 +321,9 @@ the machine comes back on its own.
 | No alert email arrives | `scn-config nonint show-smtp` should show a relay and a recipient. Then provision `beszel`. The hub's log names the failure: `ssh root@10.1.1.123 'journalctl -u beszel -n 30 --no-pager'` (**CT 100**) |
 | An Intel Max node has no `xpu0_*` temperatures | On the node: `systemctl status scn-pvc-temps.timer`, then `sudo /usr/local/sbin/scn-pvc-temps` (it says why a card gave nothing) and `ls /run/scn-sensors/class/hwmon/`. No `hwmon-xpu0` means the card's PMT telemetry isn't there: `ls /sys/class/intel_pmt/` |
 | An Intel Max node has no temperatures at all | The agent reads them from `/run/scn-sensors`. Run `sudo /usr/local/sbin/scn-pvc-temps` on the node to rebuild it, then check `systemctl status scn-pvc-temps.timer` |
-| An Intel Max node's GPU usage is flat 0% | On the node: `systemctl show -p AmbientCapabilities beszel-agent` should list `cap_perfmon`. If not, run `inference.yml --limit <node> --tags monitor_agent` on CT 100. If it does, `systemctl cat beszel-agent \| grep GPU_COLLECTOR` should show nothing: `GPU_COLLECTOR=intel_sysfs` has no usage, see [Intel Max 1100 nodes](#intel-max-1100-nodes). Then `sudo journalctl -u beszel-agent -n 50 \| grep -i gpu` |
+| An Intel Max node's GPU usage is flat 0% | On the node: `systemctl show -p AmbientCapabilities beszel-agent` should list `cap_perfmon`. If not, run `node-config nonint apply-monitor-agent <node>` on CT 100. If it does, `systemctl cat beszel-agent \| grep GPU_COLLECTOR` should show nothing: `GPU_COLLECTOR=intel_sysfs` has no usage, see [Intel Max 1100 nodes](#intel-max-1100-nodes). Then `sudo journalctl -u beszel-agent -n 50 \| grep -i gpu` |
+| `apply-monitor-agent` fails at "Refuse to re-enroll an inference node under a new name" | The node's agent enrolled under another name than the node is registered with. `node-config nonint collect-facts <node>` shows the name; register the node under it. Nothing on the node was changed |
+| `apply-monitor-agent` fails at "Wait for the hub to show this system up" | The agent can't reach `https://monitor.<domain>` from the node. On the node: `journalctl -u beszel-agent -n 50`, and `curl -sI https://monitor.<domain>/api/health` |
+| An NVIDIA node shows no GPU | On the node: `command -v nvidia-smi` and `ls -l /dev/nvidia0` (should be `crw-rw-rw-`). The agent runs `nvidia-smi` as `beszel-agent` |
 | A machine appears twice | An old row from before a reinstall under another name. Delete the one that is down |
 | You can't sign in | `cat /root/.zai-secrets/beszel_admin_password` on CT 100. A provision of `beszel` resets the login if it drifted |

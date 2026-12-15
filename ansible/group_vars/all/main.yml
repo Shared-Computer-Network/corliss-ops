@@ -331,6 +331,14 @@ beszel_hub_public_key: "{{ lookup('ansible.builtin.pipe', 'ssh-keygen -y -f ' ~ 
 # most 64 characters.
 beszel_agent_token: "{{ lookup('ansible.builtin.password', _zai_secrets_dir ~ '/beszel_agent_token chars=ascii_letters,digits length=32') }}"
 
+# What the hub knows a machine by, written to the agent's data dir rather than
+# left to the agent, which derives one from the machine id, so a rebuilt CT or
+# node reattaches to its old system record (and its history) instead of
+# leaving a stale "down" twin beside a new one. 48 hex characters, the agent's
+# own format. Here rather than in the monitor_agent role's defaults because
+# node-facts.yml checks a node's existing agent against it too.
+monitor_agent_fingerprint: "{{ ((cluster_domain ~ '/' ~ inventory_hostname) | hash('sha256'))[:48] }}"
+
 # pds secrets — the in-house PDS (atproto-pds) that hosts the cluster's atproto
 # accounts. The JWT secret and admin password follow the generate-once-and-persist
 # posture of every pair above; the OAuth JWK set override and the SMTP URL

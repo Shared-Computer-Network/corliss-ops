@@ -207,12 +207,16 @@ out and update the docs.
   its group. `node-facts.yml` records what each node runs against its config
   in `/var/lib/corliss-ops/nodes/<node>/` (timestamped, backed up), and
   `node-health.yml` judges that record against the config (GPU count, driver,
-  failed units, serving). The one
+  failed units, serving, the monitoring agent's enrolled name). The one
   manual step per node is pasting `node-config nonint print-node-prep`.
   Production nodes (salmon, orca, GX10, picard) stay hand-built for now.
-  orca and owl are registered for admin access only: never a full
-  `inference.yml` on them (always `--limit`); node
-  work is proven on Q02. Kept apart from scn-config because it manages
+  orca and owl are registered for admin access and monitoring only: they
+  get admins through `--tags sudo_by_key,admin_accounts` and the Beszel agent
+  through `--tags monitor_agent` (`node-config nonint apply-monitor-agent`,
+  named nodes only), and never a full `inference.yml` (always `--limit`);
+  node work is proven on Q02. Every node gets the agent from the
+  `monitor_agent` role, last in each node play; the printed install script
+  is gone, and `install-monitor-agent.sh` serves only the Proxmox host. Kept apart from scn-config because it manages
   machines over SSH rather than containers over the API. See ADR-0014.
 - **Operator commands live in `bin/`, run in place from git.** Every command a
   human runs by hand lives in the repo's `bin/`: one front end per thing

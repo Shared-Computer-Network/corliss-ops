@@ -1,31 +1,47 @@
 ---
 # Install the Beszel agent natively under systemd (zai-ops#3, step 3), on the
-# control node and every service container, and keep the apt lists fresh for
-# its pending-updates count.
+# control node, every service container and every registered inference node,
+# and keep the apt lists fresh for its pending-updates count.
 #
-# The agent dials out to the hub over vmbr1 in WebSocket mode and enrolls with
-# the token the beszel role writes to the hub, so no system is added by hand.
-# It writes no manifest: the manifest key is the inventory name, which here is
-# the service's own, and the agent's version is beszel_version, which the hub's
+# The agent dials out to the hub in WebSocket mode and enrolls with the token
+# the beszel role writes to the hub, so no system is added by hand. Containers
+# reach the hub over vmbr1; inference nodes, on the LAN, through the proxy
+# (monitor_agent_hub_url in group_vars/inference_nodes.yml). It writes no
+# manifest: the manifest key is the inventory name, which here is the
+# service's own, and the agent's version is beszel_version, which the hub's
 # manifest already records (docs/roles/monitor_agent.md).
+#
+# On an inference node this is the last role of the node play in
+# inference.yml, so its skips end only this role (end_role), never the vendor
+# roles before it, and the handlers they notified (the Intel drop-in) still run.
 
 # --- Skip ---------------------------------------------------------------------------
 
-# A service with no CTID has no container. The control node has no ctid by
-# design, so it is never skipped for that.
+# A service with no CTID has no container. The control node and the inference
+# nodes have no ctid by design, so they are never skipped for that.
+- name: Note that a service with no CTID has no agent to restart
+  ansible.builtin.set_fact:
+    monitor_agent_unit_present: false
+  when: inventory_hostname in groups['service_containers'] and ctid is not defined
+
 - name: Skip a service with no CTID
-  ansible.builtin.meta: end_host
-  when: ctid is not defined and inventory_hostname not in groups['control_node']
+  ansible.builtin.meta: end_role
+  when: inventory_hostname in groups['service_containers'] and ctid is not defined
 
 # Without a running hub the smoke test below cannot pass. On a new cluster the
 # services are provisioned in CTID order and the hub comes late, so each one
 # skips here, and Monitoring Agents in scn-config installs them all afterwards.
+# Asked at the hub's internal address whatever URL the agent dials: this asks
+# whether the hub is up, from CT 100, and a node's public URL would hairpin.
+# check_mode false: it only reads, and without it --check skips every host.
 - name: Check that the hub is up
   ansible.builtin.uri:
-    url: "{{ monitor_agent_hub_url }}/api/health"
+    url: "http://{{ hostvars['beszel'].ansible_host }}:{{ beszel_port }}/api/health"
     timeout: 5
   register: monitor_agent_hub_health
   failed_when: false
+  check_mode: false
+  become: false
   delegate_to: localhost
   when: hostvars['beszel'].ctid is defined
 
@@ -37,9 +53,65 @@
       scn-config, Monitoring Agents, once the hub is up.
   when: hostvars['beszel'].ctid is not defined or monitor_agent_hub_health.status | default(0) != 200
 
-- name: Skip without a hub
-  ansible.builtin.meta: end_host
+# A skipped node may still have an Intel drop-in change waiting on the restart
+# handler. Restart only an agent that is there; a node with none has nothing to
+# restart, and the next run installs it with the drop-in already in place.
+- name: Look for an agent to restart
+  ansible.builtin.stat:
+    path: /etc/systemd/system/beszel-agent.service
+  register: monitor_agent_unit_stat
+  when:
+    - inventory_hostname in groups['inference_nodes']
+    - hostvars['beszel'].ctid is not defined or monitor_agent_hub_health.status | default(0) != 200
+
+- name: Note whether there is an agent to restart
+  ansible.builtin.set_fact:
+    monitor_agent_unit_present: "{{ monitor_agent_unit_stat.stat.exists | default(false) }}"
   when: hostvars['beszel'].ctid is not defined or monitor_agent_hub_health.status | default(0) != 200
+
+- name: Skip without a hub
+  ansible.builtin.meta: end_role
+  when: hostvars['beszel'].ctid is not defined or monitor_agent_hub_health.status | default(0) != 200
+
+# --- Inference nodes: adopt, never re-enroll --------------------------------------
+
+# The release pin is the amd64 build. An arm64 node (GX10) would need its own
+# URL and checksum; refuse rather than install a binary that cannot run.
+- name: Require an amd64 inference node
+  ansible.builtin.assert:
+    that: ansible_architecture == 'x86_64'
+    fail_msg: >-
+      {{ inventory_hostname }} is {{ ansible_architecture }}; the agent pin
+      (monitor_agent_url, monitor_agent_sha256) is the amd64 build only.
+  when: inventory_hostname in groups['inference_nodes']
+
+# A node whose agent came from the old printed script, or an earlier
+# registration, already has a fingerprint, and the hub keeps its record and
+# history under it. Writing a different one makes the hub start a new record
+# and leave the old one down. They differ when the node is registered under
+# another name than its agent enrolled with (or cluster_domain changed), so
+# stop and say so. Containers are not checked: rename-service.yml re-enrolls a
+# renamed service on purpose.
+- name: Read the agent's existing fingerprint
+  ansible.builtin.slurp:
+    src: "{{ monitor_agent_data_dir }}/fingerprint"
+  register: monitor_agent_existing_fp
+  failed_when: false
+  when: inventory_hostname in groups['inference_nodes']
+
+- name: Refuse to re-enroll an inference node under a new name
+  ansible.builtin.assert:
+    that: monitor_agent_existing_fp.content | b64decode | trim == monitor_agent_fingerprint
+    fail_msg: >-
+      The agent on {{ inventory_hostname }} enrolled under another name or
+      domain: its fingerprint is not the one for {{ cluster_domain }}/{{ inventory_hostname }},
+      so this run would start a new system record in the hub and leave the old
+      one, with its history, down. `node-config nonint collect-facts
+      {{ inventory_hostname }}` shows the name it enrolled with; register the
+      node under that name (node-config nonint remove, then register).
+  when:
+    - inventory_hostname in groups['inference_nodes']
+    - monitor_agent_existing_fp.content is defined
 
 # --- Service account + directories ------------------------------------------------
 
@@ -139,13 +211,6 @@
     - reload systemd
     - restart beszel-agent
 
-- name: Ensure beszel-agent is started and enabled
-  ansible.builtin.systemd:
-    name: beszel-agent
-    state: started
-    enabled: true
-    daemon_reload: true
-
 # --- apt list refresh ----------------------------------------------------------
 
 # The agent counts pending updates with `apt-get -s dist-upgrade` and never
@@ -166,8 +231,19 @@
     - apt-lists-refresh.timer
   notify: reload systemd
 
-- name: Apply pending agent restarts before the smoke test
+# Before the start below, so a new agent is started once, by the restart
+# handler, rather than started and then restarted. On an Intel Max node the
+# drop-in intel_xpu wrote just before this role is waiting on the same handler,
+# so it costs no second restart.
+- name: Apply pending agent restarts
   ansible.builtin.meta: flush_handlers
+
+- name: Ensure beszel-agent is started and enabled
+  ansible.builtin.systemd:
+    name: beszel-agent
+    state: started
+    enabled: true
+    daemon_reload: true
 
 - name: Ensure the apt list refresh timer is started and enabled
   ansible.builtin.systemd:
@@ -201,6 +277,8 @@
       identity: "{{ beszel_superuser_email }}"
       password: "{{ beszel_superuser_password }}"
   register: monitor_agent_hub_auth
+  check_mode: false
+  become: false
   delegate_to: beszel
   run_once: true
   no_log: true
@@ -218,4 +296,7 @@
     and monitor_agent_system.json['items'] | selectattr('status', 'equalto', 'up') | list | length > 0
   retries: 20
   delay: 3
+  become: false
   delegate_to: beszel
+  # --check restarts nothing, so there is nothing new to wait for.
+  when: not ansible_check_mode

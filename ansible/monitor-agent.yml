@@ -1,6 +1,8 @@
 ---
 # Install or update the Beszel monitoring agent on the control node and every
-# service container (zai-ops#3, step 3).
+# service container (zai-ops#3, step 3). Inference nodes get theirs from
+# inference.yml (node-config nonint apply-monitor-agent), not here: provision.yml
+# imports this, and a provision must never reach the nodes.
 #
 #   ansible-playbook monitor-agent.yml                 # every host
 #   ansible-playbook monitor-agent.yml --limit proxy   # one CT
@@ -23,7 +25,7 @@
     - monitor_agent
 
 # Then every system the hub knows, including the Proxmox host and the inference
-# nodes that no play here reaches, gets the alert policy (beszel_alerts). Beszel
+# nodes, which no play here reaches, gets the alert policy (beszel_alerts). Beszel
 # can only attach an alert to a system that already exists, so this follows the
 # agents. `--limit beszel` runs just this and the hub CT's own agent.
 - name: Put the alerts on every system

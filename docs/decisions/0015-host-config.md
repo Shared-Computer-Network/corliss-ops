@@ -51,6 +51,11 @@ The split between `bin/` and `host/` had also grown by reaction, not design:
    is kept on its own because of its size, and `install-monitor-agent.sh`
    because CT 100 also wraps it for inference nodes
    (`templates/monitor-agent-install.sh.j2`).
+   *(Note 2026-12-15: CT 100 no longer wraps it. Inference nodes get the
+   agent from the `monitor_agent` role in `inference.yml`
+   (`node-config nonint apply-monitor-agent`), and the template is gone.
+   The script serves only the host, which is reason enough to keep it here
+   with the other scripts host-config runs.)*
 5. **Admin access.** A person's account exists on the Proxmox host and on
    the inference nodes, and **never in a container**: CT 100 is
    `sudo pct enter 100` away from the host, and the service CTs are reached
