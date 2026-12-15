@@ -118,6 +118,11 @@ node-config nonint health orca     # driver sees the GPUs, toolkit release, stac
   `group_vars/nvidia_nodes.yml`, run on one node with `--check` first. A
   driver change reboots; a toolkit change installs beside the old one, and the
   `inference` role builds a new llama.cpp for it.
+- **Routine package upgrades** go through `apt-upgrade.yml`, which never moves
+  a stack's pins. The driver is held, but the `current` stack's toolkit
+  (`cuda-toolkit-13-5`) is only installed at its pin, so when NVIDIA publishes a
+  newer 13.5 build, apply refuses the node and names the package. Then move the
+  pin. Don't `apt-mark hold` it by hand: a hold is the role's to set.
 - **`/usr/local/cuda` is never set by the role.** On `current`, apt's
   alternatives point it at the newest toolkit installed, which is harmless
   here: the role and the instance scripts use the stack's path. Anything else
