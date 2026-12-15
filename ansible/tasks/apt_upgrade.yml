@@ -1,0 +1,93 @@
+---
+# The upgrade itself, shared by both plays of apt-upgrade.yml (the service
+# containers and the inference nodes). Each play builds its own Summary line
+# from what this leaves behind.
+#
+# In:
+#   upgrade_mode          check or apply
+#   apt_guarded_packages  packages an upgrade must never move (optional). The
+#                         inference nodes pass their gpu_stack_pins: most are
+#                         held, but not all of them (the `current` stack's CUDA
+#                         toolkit is installed at its pin and not held), so the
+#                         hold alone can't be trusted to keep a pin.
+# Out:
+#   upgrade_applied       the apt result, changed when something was upgraded
+#   apt_pending           every Inst line apt would still run, as dist-upgrade
+#   apt_pending_pinned    those naming a guarded package
+#   apt_pending_other     the rest
+
+# An Inst line is `Inst <name>[:<arch>] [<old>] (<new> …)`; _guarded_re
+# matches one that names a guarded package.
+- name: Upgrade, or check, the Debian packages
+  vars:
+    _guarded: "{{ apt_guarded_packages | default([]) }}"
+    _guarded_re: "^Inst ({{ _guarded | map('regex_escape') | join('|') }})(:[^ ]+)? "
+  block:
+    - name: Require a known action
+      ansible.builtin.assert:
+        that: upgrade_mode in ['check', 'apply']
+        fail_msg: "Pass -e upgrade_action=check or apply (check is the default)."
+
+    - name: Refresh the package lists
+      ansible.builtin.apt:
+        update_cache: true
+      changed_when: false
+
+    # What `upgrade: safe` below will run (apt-get upgrade --with-new-pkgs),
+    # simulated, so a guarded package or a removal is caught before anything moves.
+    - name: Simulate the upgrade
+      ansible.builtin.command:
+        argv: [apt-get, -s, upgrade, --with-new-pkgs]
+      environment:
+        LC_ALL: C
+      register: upgrade_preview
+      changed_when: false
+      check_mode: false
+      when: upgrade_mode == 'apply' and _guarded | length > 0
+
+    # Fails this host only: the others still upgrade. Like nvidia_cuda's guard, a
+    # Remv line is refused too, since a node's stack is what a removal would hit.
+    - name: Refuse an upgrade that would move a pin or remove a package
+      ansible.builtin.assert:
+        that:
+          - _moved | length == 0
+          - _removed | length == 0
+        fail_msg: >-
+          Not upgrading {{ inventory_hostname }}:
+          {{ ('it would move ' ~ (_moved | join('; ')) ~ ', which '
+              ~ ('is' if _moved | length == 1 else 'are') ~ ' pinned in group_vars. Hold it in its role, or move the pin and run the role. ')
+             if _moved else '' }}{{ ('it would remove ' ~ (_removed | join('; ')) ~ '.') if _removed else '' }}
+      vars:
+        _moved: "{{ upgrade_preview.stdout_lines | select('match', _guarded_re) | map('regex_replace', ' \\(.*$', '') | map('regex_replace', '^Inst ', '') | list }}"
+        _removed: "{{ upgrade_preview.stdout_lines | select('match', '^Remv ') | map('regex_replace', '^Remv ', '') | list }}"
+      when: upgrade_mode == 'apply' and _guarded | length > 0
+
+    # force_apt_get: the CTs have no aptitude, and saying so here keeps the
+    # module from warning about the fallback on every host.
+    - name: Upgrade the installed packages
+      ansible.builtin.apt:
+        upgrade: safe
+        force_apt_get: true
+      register: upgrade_applied
+      when: upgrade_mode == 'apply'
+
+    # dist-upgrade, simulated, is everything apt would install if asked, and the
+    # same command Beszel's agent counts. After an apply, what it still lists is
+    # what the upgrade above left behind.
+    - name: List what is still pending
+      ansible.builtin.command:
+        argv: [apt-get, -s, dist-upgrade]
+      environment:
+        LC_ALL: C
+      register: upgrade_simulated
+      changed_when: false
+      check_mode: false
+
+    - name: Sort what is pending
+      ansible.builtin.set_fact:
+        apt_pending: "{{ _pending }}"
+        apt_pending_pinned: "{{ _pinned }}"
+        apt_pending_other: "{{ _pending | reject('in', _pinned) | list }}"
+      vars:
+        _pending: "{{ upgrade_simulated.stdout_lines | select('match', '^Inst ') | list }}"
+        _pinned: "{{ (_pending | select('match', _guarded_re) | list) if _guarded else [] }}"

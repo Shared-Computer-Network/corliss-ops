@@ -72,14 +72,17 @@ Two limits of the Updates count:
 
 - **It can be up to a day old.** Each machine refreshes its package lists once a
   day, and the count is taken from those lists. To see the current count for the
-  containers, run the report below.
+  containers and the inference nodes, run the report below.
 - **Pinned packages don't show.** Caddy on the `proxy` container is pinned to an
-  exact version, so a newer Caddy never shows as waiting. `apt-upgrade.yml`'s
-  summary is the authority for pins: it says when the archive has a newer one.
+  exact version, so a newer Caddy never shows as waiting, nor does a held
+  package of a node's GPU stack. `apt-upgrade.yml`'s summary is the authority
+  for pins: it says when the archive has a newer one. A pin that isn't held
+  (the `current` NVIDIA stack's CUDA toolkit) does show in the count, though the
+  playbook won't upgrade it.
 
 ## Acting on pending updates
 
-For the containers (**CT 100**):
+For the containers and the inference nodes (**CT 100**):
 
 ```sh
 cd /opt/corliss-ops/ansible
@@ -93,8 +96,13 @@ every app that uses it. The report ends with one line per container, and
 package, so if anything is left, it needs a deliberate `apt full-upgrade` on
 that container.
 
-The Proxmox host and the inference nodes are upgraded by hand on each machine,
-with `apt update && apt full-upgrade`.
+On a node, apply refuses if the upgrade would move a package of its GPU stack,
+and it never reboots. When a node's line says a reboot is pending and its
+drivers are built for the new kernel, reboot it by hand, one node at a time, and
+start its models again. If the line says a driver is *not* built, don't reboot:
+run the node's vendor role (`inference.yml --limit <node> --check` first).
+
+The Proxmox host is upgraded by hand, with `apt update && apt full-upgrade`.
 
 The row's count updates on the agent's next hourly check, or straight away if
 you restart the agent on that machine (`systemctl restart beszel-agent`).

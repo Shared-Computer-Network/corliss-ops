@@ -1,27 +1,40 @@
 ---
-# Upgrade the Debian packages on the service containers, or report what is
-# pending without touching anything.
+# Upgrade the Debian packages on the service containers and the inference
+# nodes, or report what is pending without touching anything.
 #
 #   ansible-playbook apt-upgrade.yml                          # check (the default)
 #   ansible-playbook apt-upgrade.yml -e upgrade_action=apply  # upgrade, then check
 #   ansible-playbook apt-upgrade.yml --limit proxy            # one CT
+#   ansible-playbook apt-upgrade.yml --limit inference_nodes  # only the nodes
 #
-# Ends with a Summary: one line per CT, `current` only when nothing is pending
-# and no pinned package has fallen behind. A CT that could not be reached gets
-# no line, and its failure is in the PLAY RECAP.
+# Ends with two Summaries, one for the CTs and one for the nodes: a line per
+# machine, `current` only when nothing is pending, no pin is behind and (on a
+# node) no reboot is waiting. A machine that could not be reached gets no line,
+# and its failure is in the PLAY RECAP.
 #
 # Apply is the upgrade without removals (the apt module's `safe` mode, run with
 # apt-get): it may install a new dependency, but it never removes a package, so
 # whatever is left afterwards needs a dist-upgrade and a person deciding to run one.
+# The shared steps are tasks/apt_upgrade.yml.
 #
-# It never moves a package a role pins. Those pins are apt preferences on the
-# exact version (see the proxy role's caddy-backports.pref.j2), so the pinned
-# version is apt's candidate and an upgrade has nothing newer to choose. A pin
-# moves by a commit to the role and a provision of that CT, which is why each
-# one is checked here: apt reads a pinned CT as current while it is behind.
+# It never moves a package a role pins.
+#   - On the CTs, those pins are apt preferences on the exact version (see the
+#     proxy role's caddy-backports.pref.j2), so the pinned version is apt's
+#     candidate and an upgrade has nothing newer to choose. A pin moves by a
+#     commit to the role and a provision of that CT, which is why each one is
+#     checked here: apt reads a pinned CT as current while it is behind.
+#   - On the nodes, the pins are the GPU stack (gpu_stack_pins, in
+#     group_vars/nvidia_nodes.yml and intel_xpu_nodes.yml). Most are held, but
+#     not every one is, so apply first simulates the upgrade and refuses a node
+#     where it would move a pinned package or remove anything. The other nodes
+#     still upgrade. A newer pinned package in the archive is reported, not taken.
 #
-# Covers the service containers only. The Proxmox host and the inference nodes
-# are updated by hand.
+# A node is never rebooted. Its line says when a newer kernel is installed than
+# the one running, and whether DKMS built the GPU driver for it: reboot only a
+# node whose drivers are built, by hand and one at a time, since a reboot
+# stops its models (they are started by hand, too).
+#
+# The Proxmox host is updated by hand: CT 100 has no SSH path to it (ADR-0008).
 
 - name: Upgrade or check Debian packages on the service containers
   hosts: service_containers
@@ -42,36 +55,8 @@
       ansible.builtin.meta: end_host
       when: ctid is not defined
 
-    - name: Require a known action
-      ansible.builtin.assert:
-        that: upgrade_mode in ['check', 'apply']
-        fail_msg: "Pass -e upgrade_action=check or apply (check is the default)."
-
-    - name: Refresh the package lists
-      ansible.builtin.apt:
-        update_cache: true
-      changed_when: false
-
-    # force_apt_get: the CTs have no aptitude, and saying so here keeps the
-    # module from warning about the fallback on every host.
-    - name: Upgrade the installed packages
-      ansible.builtin.apt:
-        upgrade: safe
-        force_apt_get: true
-      register: upgrade_applied
-      when: upgrade_mode == 'apply'
-
-    # dist-upgrade, simulated, is everything apt would install if asked, and the
-    # same command Beszel's agent counts. After an apply, what it still lists is
-    # what the upgrade above left behind.
-    - name: List what is still pending
-      ansible.builtin.command:
-        argv: [apt-get, -s, dist-upgrade]
-      environment:
-        LC_ALL: C
-      register: upgrade_simulated
-      changed_when: false
-      check_mode: false
+    - name: Upgrade, or check
+      ansible.builtin.import_tasks: tasks/apt_upgrade.yml
 
     # Read as a file on the control node, not loaded as vars: only the one pin
     # is wanted, and the rest of a role's defaults template against hosts this
@@ -147,13 +132,88 @@
                  if pending else 'nothing pending'))
              ~ ('; ' ~ (pin_lines | join('; ')) if pin_lines | default([]) else '') }}
       vars:
-        pending: "{{ upgrade_simulated.stdout_lines | select('match', '^Inst ') | list }}"
+        pending: "{{ apt_pending }}"
         pins_behind: "{{ pin_lines | default([]) | reject('search', ', current$') | list | length > 0 }}"
 
     # run_once, not a localhost play: --limit would leave a localhost play with
     # no hosts. It runs after every CT has finished the tasks above, on one that
     # is still up, and reads the others' lines from hostvars. A CT that failed or
     # was skipped has left the play by now, so it is not listed.
+    - name: Summary
+      ansible.builtin.debug:
+        msg: >-
+          {{ ansible_play_hosts | sort
+             | zip(ansible_play_hosts | sort | map('extract', hostvars, 'upgrade_report'))
+             | map('join', ': ') | list }}
+      run_once: true
+
+# The nodes, reached as inference.yml reaches them. Only the nodes in the
+# runtime inventory are covered; a hand-built one isn't registered, so isn't.
+- name: Upgrade or check Debian packages on the inference nodes
+  hosts: inference_nodes
+  remote_user: ansible
+  become: true
+  gather_facts: false
+  vars:
+    upgrade_mode: "{{ upgrade_action | default('check') }}"
+    # The same pins node-health.yml judges a node by, so they live in one place.
+    apt_guarded_packages: "{{ (gpu_stack_pins | default({})).keys() | list }}"
+  tasks:
+    - name: Upgrade, or check
+      ansible.builtin.import_tasks: tasks/apt_upgrade.yml
+
+    # The newest kernel in /boot against the running one, compared with dpkg
+    # (never sort -V), and when they differ, whether every DKMS module built for
+    # the running kernel is built for the newest too. A module missing there
+    # means the node would come back without its GPU driver.
+    - name: Check for a reboot into a newer kernel
+      ansible.builtin.shell: |
+        set -eu
+        running=$(uname -r)
+        newest=$running
+        for f in /boot/vmlinuz-*; do
+          [ -e "$f" ] || continue
+          v=${f#/boot/vmlinuz-}
+          if dpkg --compare-versions "$v" gt "$newest"; then newest=$v; fi
+        done
+        missing=
+        if [ "$newest" != "$running" ] && command -v dkms >/dev/null; then
+          built() { dkms status -k "$1" 2>/dev/null | grep ': installed' | sed 's/[/,].*//' | sort -u; }
+          missing=$(comm -23 <(built "$running") <(built "$newest") | paste -sd ' ' -)
+        fi
+        printf '%s|%s|%s\n' "$running" "$newest" "$missing"
+      args:
+        executable: /bin/bash
+      register: reboot_check
+      changed_when: false
+      check_mode: false
+
+    - name: Build this node's line
+      ansible.builtin.set_fact:
+        upgrade_report: >-
+          {{ (('upgraded; ' if upgrade_applied is changed else '')
+              ~ ('current' if not pending and not notes else
+                 (pending | length) ~ (' left, need a dist-upgrade' if upgrade_mode == 'apply' else ' pending')
+                 ~ ' (' ~ (pending | select('search', 'security', ignorecase=true) | list | length) ~ ' security)'
+                 if pending else 'nothing pending'))
+             ~ ('; ' ~ (notes | join('; ')) if notes else '') }}
+      vars:
+        pending: "{{ apt_pending_other }}"
+        fields: "{{ reboot_check.stdout.split('|') }}"
+        pinned_notes: >-
+          {{ apt_pending_pinned
+             | map('regex_replace', '^Inst ([^ ]+) (\[([^]]+)\] )?\(([^ ]+).*$', 'pinned \1 \3, the archive has \4 (not moved)')
+             | list }}
+        reboot_note: >-
+          {%- if fields[1] == fields[0] -%}
+          {%- elif fields[2] -%}
+          reboot into {{ fields[1] }} pending: {{ fields[2] }} NOT built for it, don't reboot
+          {%- else -%}
+          reboot into {{ fields[1] }} pending, drivers built for it
+          {%- endif -%}
+        notes: "{{ pinned_notes + ([reboot_note] if reboot_note else []) }}"
+
+    # As in the CT play: run_once, reading the other nodes' lines from hostvars.
     - name: Summary
       ansible.builtin.debug:
         msg: >-

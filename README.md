@@ -202,17 +202,23 @@ itself from this repo.
    Step by step, including removing someone: the
    [operator's guide](docs/operators.md). Reference: [Admin access](docs/README.md#admin-access).
 
-8. Keep the service containers' Debian packages current. Check first, then
-   apply. The summary gives one line per CT, and it names any package a role
-   pins (Caddy) when the archive has moved past the pin.
+8. Keep the Debian packages current on the service containers and the
+   inference nodes. Check first, then apply. The summaries give one line per
+   machine. They name any package a role pins (Caddy, a node's GPU stack) when
+   the archive has moved past the pin, and any node waiting on a reboot into a
+   newer kernel.
 
    ```bash
    ansible-playbook apt-upgrade.yml                           # report only
    ansible-playbook apt-upgrade.yml -e upgrade_action=apply   # upgrade, then report
    ansible-playbook apt-upgrade.yml -e upgrade_action=apply --limit postgres   # one CT at a time
+   ansible-playbook apt-upgrade.yml -e upgrade_action=apply --limit orca       # one node
    ```
 
-   The Proxmox host and the inference nodes are updated by hand.
+   Apply refuses a node where the upgrade would move a pinned package. It never
+   reboots: reboot a node by hand, only when its line says the drivers are built
+   for the new kernel, then start its models again. The Proxmox host is updated
+   by hand.
 
 ## Networking
 
