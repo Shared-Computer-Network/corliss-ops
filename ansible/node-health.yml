@@ -12,6 +12,8 @@
 #   - the vendor's driver tool answers and sees that many
 #   - no systemd unit has failed
 #   - its serving unit, once installed, is active and /health answers 200
+#   - its Beszel agent, if it has one, has the fingerprint for this node's
+#     registered name (one that doesn't would be re-enrolled as a new system)
 #   - its driver stack is at the versions its vendor group pins
 #     (gpu_stack_pins, group_vars/intel_xpu_nodes.yml), where there are pins
 # The result goes to /var/lib/corliss-ops/nodes/<node>/health.json beside the
@@ -52,6 +54,13 @@
               {{ (node_record.serving.unit ~ ' ' ~ node_record.serving.active ~ ', /health '
                   ~ (node_record.serving.health | default('no answer', true)))
                  if node_record.serving.loaded else 'no serving unit installed yet' }}
+          - check: monitoring agent's name
+            ok: "{{ node_record.monitor_agent.fingerprint_matches | default(none) is not false }}"
+            detail: >-
+              {{ 'no agent yet' if node_record.monitor_agent.fingerprint_matches | default(none) is none
+                 else 'enrolled as ' ~ (node_record.monitor_agent.system_name or '?')
+                      ~ (', matches' if node_record.monitor_agent.fingerprint_matches
+                         else ', not ' ~ inventory_hostname ~ ': register the node under that name') }}
           - check: stack matches the pins
             ok: "{{ _drift | from_json | length == 0 }}"
             detail: >-

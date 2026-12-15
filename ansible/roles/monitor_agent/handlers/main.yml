@@ -3,7 +3,12 @@
   ansible.builtin.systemd:
     daemon_reload: true
 
+# Also notified by roles/intel_xpu/tasks/monitor_agent.yml, which runs before
+# this role in the Intel node play, so its drop-in and this role's changes
+# share one restart. monitor_agent_unit_present is set only when the role
+# skips (no CTID, no hub): then only an agent that is already there restarts.
 - name: restart beszel-agent
   ansible.builtin.service:
     name: beszel-agent
     state: restarted
+  when: monitor_agent_unit_present | default(true)

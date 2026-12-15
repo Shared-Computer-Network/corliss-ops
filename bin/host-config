@@ -524,10 +524,10 @@ disarm_restore() {
 }
 
 # --- Bootstrap and the monitoring agent -------------------------------------------
-# Both are standalone scripts kept under ansible/files/: the agent installer is
-# also the payload CT 100 wraps for inference nodes
-# (templates/monitor-agent-install.sh.j2), and the bootstrap is long enough to
-# keep on its own. host-config is how they are run.
+# Both are standalone scripts kept under ansible/files/, the bootstrap because it
+# is long enough to keep on its own, the agent installer because it is the host's
+# alone (inference nodes get the agent from the monitor_agent role through
+# node-config). host-config is how they are run.
 nonint_bootstrap() {
   [ $# -le 1 ] || usage
   [ $# -eq 0 ] || [[ "$1" =~ ^[0-9]+$ ]] || die "the CTID must be a number (got '$1')"

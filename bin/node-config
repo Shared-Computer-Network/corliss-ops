@@ -22,7 +22,7 @@
 #                                                   #   Intel Max node's cards: auto
 #                                                   #   (intel_gpu_top, usage), or
 #                                                   #   intel_sysfs (power); applied by
-#                                                   #   inference.yml --tags monitor_agent
+#                                                   #   apply-monitor-agent
 #   node-config nonint configure-vm q02a 201        # record the node's VMID on this
 #                                                   #   Proxmox host, then configure the
 #                                                   #   VM (guest agent, model share); VMID optional
@@ -31,6 +31,12 @@
 #                                                   #   nodes, all or some: accounts,
 #                                                   #   keys, sudo by key; removed
 #                                                   #   admins lose sudo and login
+#   node-config nonint apply-monitor-agent mink     # install or update the Beszel
+#                                                   #   agent on named nodes, alone
+#                                                   #   (inference.yml --tags
+#                                                   #   monitor_agent), then their
+#                                                   #   alerts; --check first shows
+#                                                   #   what it would change
 #   node-config nonint drop-shared orca q01         # retire a hand setup's shared
 #                                                   #   /etc/security/sudo_keys, once
 #                                                   #   every key in it has a per-user
@@ -93,6 +99,7 @@ usage: node-config
        node-config nonint set-gpu-collector <name> <auto|intel_gpu_top|intel_sysfs>
        node-config nonint configure-vm <name> [vmid]
        node-config nonint apply-admins [node...]
+       node-config nonint apply-monitor-agent [--check] <node>...
        node-config nonint drop-shared <node>...
        node-config nonint remove <name>
 EOF
@@ -302,7 +309,7 @@ nonint_set_gpu_collector() {
   i="$(node_index "$1")" || die "$1 is not registered"
   [ "${N_VENDOR[$i]}" = intel ] || die "$1 is ${N_VENDOR[$i]}; the collector setting applies to Intel Max nodes"
   ansible-playbook enroll-inference-node.yml -e "node=$1" -e "beszel_gpu_collector=$2"
-  echo "node-config: $1 records collector $2; inference.yml --limit $1 --tags monitor_agent applies it."
+  echo "node-config: $1 records collector $2; node-config nonint apply-monitor-agent $1 applies it."
 }
 
 # A VM's settings are one playbook, so a new one is a task there, not a new
@@ -335,6 +342,25 @@ nonint_apply_admins() {
     ansible-playbook inference.yml --tags sudo_by_key,admin_accounts --limit "$*"
   else
     ansible-playbook inference.yml --tags sudo_by_key,admin_accounts
+  fi
+}
+
+# The Beszel agent alone, through the tag, so a hand-built node (orca, owl)
+# gets it without the vendor roles. Named nodes only: moving a node whose agent
+# came from the old printed script is a choice about that node, and the role
+# refuses one whose agent enrolled under another name. Then the alerts, which
+# the hub can attach only to a system it already knows. --check shows the
+# agent's changes and touches neither the nodes nor the alerts.
+nonint_apply_monitor_agent() {
+  local check=""
+  [ "${1:-}" = --check ] && { check=1; shift; }
+  [ $# -gt 0 ] || die "usage: node-config nonint apply-monitor-agent [--check] <node>...  (name each node)"
+  local IFS=,
+  if [ -n "$check" ]; then
+    ansible-playbook inference.yml --tags monitor_agent --limit "$*" --check --diff
+  else
+    ansible-playbook inference.yml --tags monitor_agent --limit "$*"
+    ansible-playbook monitor-agent.yml --limit beszel
   fi
 }
 
@@ -622,6 +648,7 @@ case "${1:-}" in
       set-gpu-collector) shift; nonint_set_gpu_collector "$@" ;;
       configure-vm) shift; nonint_configure_vm "$@" ;;
       apply-admins) shift; nonint_apply_admins "$@" ;;
+      apply-monitor-agent) shift; nonint_apply_monitor_agent "$@" ;;
       drop-shared) shift; nonint_drop_shared "$@" ;;
       remove) shift; nonint_remove "$@" ;;
       *) usage ;;

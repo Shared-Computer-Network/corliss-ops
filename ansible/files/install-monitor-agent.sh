@@ -1,33 +1,25 @@
 #!/usr/bin/env bash
 #
-# install-monitor-agent.sh: install or update the Beszel monitoring agent on a
-# machine Ansible doesn't manage (zai-ops#3, step 6). Run as root.
-#
-# On the Proxmox host, through host-config (ADR-0015):
+# install-monitor-agent.sh: install or update the Beszel monitoring agent on
+# the Proxmox host, which Ansible doesn't manage (zai-ops#3, step 6). Run as
+# root, through host-config (ADR-0015):
 #
 #   host-config nonint install-monitor-agent        # control node is CT 100
 #   host-config nonint install-monitor-agent 199    # or another CTID
 #
-# On an inference node, run the copy CT 100 prints instead, which carries its
-# inputs in a header (MONITOR_AGENT_PRESET=1, below):
+# It does what the monitor_agent role does on a container or an inference node
+# (docs/roles/monitor_agent.md): the checksummed release, a beszel-agent user,
+# a fixed fingerprint, a root-only env file, the role's own hardened unit, and
+# the daily apt list refresh unless Proxmox's pveupdate already does it. A
+# re-run changes only what moved and restarts the agent only then.
 #
-#   scn-config nonint print-monitor-agent-install salmon > /root/salmon-agent.sh
+# Every input is READ from CT 100 as data: the hub's address, the agent token,
+# the hub key's public half, and the version and checksum pins from CT 100's
+# checkout. Nothing CT 100 produces is ever run here: CT 100 has no path into
+# the host (ADR-0008), and running its output as host root would give it one.
 #
-# It does what the monitor_agent role does on a container (docs/roles/
-# monitor_agent.md): the checksummed release, a beszel-agent user, a fixed
-# fingerprint, a root-only env file, the role's own hardened unit, and the
-# daily apt list refresh unless Proxmox's pveupdate already does it. A re-run
-# changes only what moved and restarts the agent only then.
-#
-# On the host, every input is READ from CT 100 as data: the hub's address, the
-# agent token, the hub key's public half, and the version and checksum pins from
-# CT 100's checkout. Nothing CT 100 produces is ever run here: CT 100 has no
-# path into the host (ADR-0008), and running its output as host root would give
-# it one.
-#
-# Kept here, under ansible/files/, rather than folded into host-config, because
-# CT 100 also wraps this same file for inference nodes
-# (templates/monitor-agent-install.sh.j2).
+# Kept under ansible/files/ beside bootstrap-host.sh, as every script
+# host-config runs is (ADR-0015).
 set -euo pipefail
 
 die() { echo "install-monitor-agent: $*" >&2; exit 1; }
@@ -41,60 +33,46 @@ DATA_DIR=/var/lib/beszel-agent
 ENV_FILE=/etc/beszel-agent.env
 UNIT_DIR=/etc/systemd/system
 
-if [[ "${MONITOR_AGENT_PRESET:-}" == 1 ]]; then
-  # --- Inputs from the header CT 100 wrote ------------------------------------
-  for var in HUB_URL TOKEN KEY NAME DOMAIN VERSION SHA256 UNIT REFRESH_SERVICE REFRESH_TIMER; do
-    v="MONITOR_AGENT_$var"
-    [[ -n "${!v:-}" ]] || die "$v is not set; regenerate this script on CT 100."
-  done
-  HUB_URL=$MONITOR_AGENT_HUB_URL TOKEN=$MONITOR_AGENT_TOKEN KEY=$MONITOR_AGENT_KEY
-  NAME=$MONITOR_AGENT_NAME DOMAIN=$MONITOR_AGENT_DOMAIN
-  VERSION=$MONITOR_AGENT_VERSION SHA256=$MONITOR_AGENT_SHA256
-  UNIT_TEXT=$MONITOR_AGENT_UNIT
-  REFRESH_SERVICE=$MONITOR_AGENT_REFRESH_SERVICE REFRESH_TIMER=$MONITOR_AGENT_REFRESH_TIMER
-  CTID=""
-else
-  # --- Inputs read from CT 100 (the Proxmox host) ------------------------------
-  CTID="${1:-100}"
-  command -v pct >/dev/null || die "no pct here: run this on the Proxmox host, or use the script CT 100 prints for other machines."
-  pct status "$CTID" 2>/dev/null | grep -q running || die "CT $CTID is not running; pass the control node's CTID."
-  REPO="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
-  ROLE="$REPO/ansible/roles/monitor_agent"
-  ct() { pct exec "$CTID" -- "$@"; }
-  # One value from a committed YAML file in CT 100's checkout, quotes dropped.
-  pin() { ct awk -v k="$1:" '$1==k{gsub(/"/, "", $2); print $2}' "/opt/corliss-ops/ansible/$2"; }
+# --- Inputs read from CT 100 ------------------------------------------------------
+CTID="${1:-100}"
+command -v pct >/dev/null || die "no pct here: run this on the Proxmox host. Inference nodes get the agent from node-config (nonint apply-monitor-agent)."
+pct status "$CTID" 2>/dev/null | grep -q running || die "CT $CTID is not running; pass the control node's CTID."
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
+ROLE="$REPO/ansible/roles/monitor_agent"
+ct() { pct exec "$CTID" -- "$@"; }
+# One value from a committed YAML file in CT 100's checkout, quotes dropped.
+pin() { ct awk -v k="$1:" '$1==k{gsub(/"/, "", $2); print $2}' "/opt/corliss-ops/ansible/$2"; }
 
-  # ansible-inventory reads only the inventory, so this carries the hub's CTID
-  # and the domain from local.yml and no vault secret.
-  read -r HUB_CTID DOMAIN < <(ct bash -c 'cd /opt/corliss-ops/ansible && ansible-inventory --host beszel' \
-    | python3 -c 'import json, sys; v = json.load(sys.stdin); print(v.get("ctid", ""), v.get("cluster_domain", ""))')
-  [[ -n "$HUB_CTID" && -n "$DOMAIN" ]] || die "CT $CTID records no CTID for beszel, or no cluster_domain; provision the hub first."
-  PORT=$(pin beszel_port group_vars/all/main.yml)
-  VERSION=$(pin beszel_version group_vars/all/main.yml)
-  SHA256=$(pin monitor_agent_sha256 roles/monitor_agent/defaults/main.yml)
-  # stdout, never argv: the token is never on a command line here.
-  TOKEN=$(ct cat /root/.zai-secrets/beszel_agent_token)
-  KEY=$(ct ssh-keygen -y -f /root/.zai-secrets/beszel_hub_key)
-  [[ -n "$PORT" && -n "$VERSION" && -n "$SHA256" && -n "$TOKEN" && -n "$KEY" ]] \
-    || die "could not read the pins, the agent token or the hub key from CT $CTID."
-  # The host is 10.1.1.1 on vmbr1, so it reaches the hub directly.
-  HUB_URL="http://10.1.1.$HUB_CTID:$PORT"
-  NAME=$(hostname)
+# ansible-inventory reads only the inventory, so this carries the hub's CTID
+# and the domain from local.yml and no vault secret.
+read -r HUB_CTID DOMAIN < <(ct bash -c 'cd /opt/corliss-ops/ansible && ansible-inventory --host beszel' \
+  | python3 -c 'import json, sys; v = json.load(sys.stdin); print(v.get("ctid", ""), v.get("cluster_domain", ""))')
+[[ -n "$HUB_CTID" && -n "$DOMAIN" ]] || die "CT $CTID records no CTID for beszel, or no cluster_domain; provision the hub first."
+PORT=$(pin beszel_port group_vars/all/main.yml)
+VERSION=$(pin beszel_version group_vars/all/main.yml)
+SHA256=$(pin monitor_agent_sha256 roles/monitor_agent/defaults/main.yml)
+# stdout, never argv: the token is never on a command line here.
+TOKEN=$(ct cat /root/.zai-secrets/beszel_agent_token)
+KEY=$(ct ssh-keygen -y -f /root/.zai-secrets/beszel_hub_key)
+[[ -n "$PORT" && -n "$VERSION" && -n "$SHA256" && -n "$TOKEN" && -n "$KEY" ]] \
+  || die "could not read the pins, the agent token or the hub key from CT $CTID."
+# The host is 10.1.1.1 on vmbr1, so it reaches the hub directly.
+HUB_URL="http://10.1.1.$HUB_CTID:$PORT"
+NAME=$(hostname)
 
-  # The role's own unit, its five variables filled in, so there is one unit
-  # definition and not two. A placeholder left over means the template grew a
-  # variable this list doesn't know.
-  UNIT_TEXT=$(sed \
-    -e 's|{{ ansible_managed }}|Managed by corliss-ops (ansible/files/install-monitor-agent.sh)|' \
-    -e "s|{{ monitor_agent_user }}|$AGENT_USER|g" \
-    -e "s|{{ monitor_agent_group }}|$AGENT_USER|g" \
-    -e "s|{{ monitor_agent_bin }}|$AGENT_BIN|g" \
-    -e "s|{{ monitor_agent_data_dir }}|$DATA_DIR|g" \
-    "$ROLE/templates/beszel-agent.service.j2")
-  [[ "$UNIT_TEXT" != *"{{"* ]] || die "the unit template has a variable this script doesn't fill in."
-  REFRESH_SERVICE=$(cat "$ROLE/files/apt-lists-refresh.service")
-  REFRESH_TIMER=$(cat "$ROLE/files/apt-lists-refresh.timer")
-fi
+# The role's own unit, its five variables filled in, so there is one unit
+# definition and not two. A placeholder left over means the template grew a
+# variable this list doesn't know.
+UNIT_TEXT=$(sed \
+  -e 's|{{ ansible_managed }}|Managed by corliss-ops (ansible/files/install-monitor-agent.sh)|' \
+  -e "s|{{ monitor_agent_user }}|$AGENT_USER|g" \
+  -e "s|{{ monitor_agent_group }}|$AGENT_USER|g" \
+  -e "s|{{ monitor_agent_bin }}|$AGENT_BIN|g" \
+  -e "s|{{ monitor_agent_data_dir }}|$DATA_DIR|g" \
+  "$ROLE/templates/beszel-agent.service.j2")
+[[ "$UNIT_TEXT" != *"{{"* ]] || die "the unit template has a variable this script doesn't fill in."
+REFRESH_SERVICE=$(cat "$ROLE/files/apt-lists-refresh.service")
+REFRESH_TIMER=$(cat "$ROLE/files/apt-lists-refresh.timer")
 
 [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || die "the checksum pin is not a sha256: $SHA256"
 CHANGED=0
@@ -193,9 +171,5 @@ journalctl -u beszel-agent --since "$SINCE" --no-pager -q | grep -q 'WebSocket c
 
 # --- Alerts ------------------------------------------------------------------------
 # The hub can only take alerts for a system once it exists, which it now does.
-if [[ -n "$CTID" ]]; then
-  pct exec "$CTID" -- /opt/corliss-ops/bin/scn-config nonint apply-monitor-agents beszel \
-    | grep -A4 -E '^fatal|PLAY RECAP'
-else
-  echo "Now, on CT 100: scn-config nonint apply-monitor-agents beszel  (puts the alerts on $NAME)"
-fi
+pct exec "$CTID" -- /opt/corliss-ops/bin/scn-config nonint apply-monitor-agents beszel \
+  | grep -A4 -E '^fatal|PLAY RECAP'

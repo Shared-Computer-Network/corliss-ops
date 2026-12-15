@@ -41,12 +41,11 @@
 #                                                #   and what scn-chat/corliss are set to
 #   scn-config nonint set-version scn-chat v0.2.2    # a release tag, or latest
 #   scn-config nonint clear-version scn-chat     # back to the role default
-#   scn-config nonint apply-monitor-agents       # the Beszel agent everywhere,
-#   scn-config nonint apply-monitor-agents proxy #   or only on some hosts
-#   scn-config nonint print-monitor-agent-install salmon  # a root script that
-#                                                #   installs the agent on a machine
-#                                                #   Ansible doesn't manage (holds the
-#                                                #   agent token)
+#   scn-config nonint apply-monitor-agents       # the Beszel agent on the control
+#   scn-config nonint apply-monitor-agents proxy #   node and every container, or only
+#                                                #   on some, then the alerts on every
+#                                                #   system (inference nodes: node-config
+#                                                #   nonint apply-monitor-agent <node>)
 #
 # Runs on the control node. Lives in the repo's bin/ (on PATH via
 # /etc/profile.d/corliss-ops.sh) and runs in place — the script you run is always the
@@ -130,7 +129,6 @@ usage: scn-config
        scn-config nonint set-version <scn-chat|corliss> <tag|latest>
        scn-config nonint clear-version <scn-chat|corliss>
        scn-config nonint apply-monitor-agents [host...]
-       scn-config nonint print-monitor-agent-install <machine>
        scn-config nonint set-alert-email <address>
        scn-config nonint clear-alert-email
 EOF
@@ -1025,22 +1023,6 @@ nonint_apply_monitor_agents() {
   fi
 }
 
-# print-monitor-agent-install <machine>: a root script that installs the agent
-# on a machine Ansible doesn't manage (an inference node), on stdout. It holds
-# the agent token, so it is written 0600, printed, and removed.
-nonint_print_monitor_agent_install() {
-  [ $# -eq 1 ] || die "usage: scn-config nonint print-monitor-agent-install <machine>"
-  local out log
-  out="$(mktemp)" log="$(mktemp)"
-  if ! ansible-playbook monitor-agent-install.yml -e "machine=$1" -e "out=$out" >"$log" 2>&1; then
-    cat "$log" >&2
-    rm -f "$out" "$log"
-    die "could not write the install script for $1"
-  fi
-  cat "$out"
-  rm -f "$out" "$log"
-}
-
 # Leaves whiptail for the run, like run_provision: the playbook output is the
 # report.
 do_monitor_agents_menu() {
@@ -1048,7 +1030,8 @@ do_monitor_agents_menu() {
   text="Install or update the Beszel monitoring agent on the control node and
 every provisioned service container, at Beszel $(beszel_version).
 
-A container is skipped while the hub is not provisioned or not answering."
+A container is skipped while the hub is not provisioned or not answering.
+Inference nodes get theirs from node-config: nonint apply-monitor-agent."
   whiptail --backtitle "$BACKTITLE" --title "Monitoring Agents" \
     --yes-button Install --no-button Back \
     --yesno "$text" "$(box_height "$text" 7)" "$WT_WIDTH" || return 0
@@ -2286,7 +2269,6 @@ case "${1:-}" in
       set-version) shift; nonint_set_version "$@" ;;
       clear-version) shift; nonint_clear_version "$@" ;;
       apply-monitor-agents) shift; nonint_apply_monitor_agents "$@" ;;
-      print-monitor-agent-install) shift; nonint_print_monitor_agent_install "$@" ;;
       *) usage ;;
     esac
     ;;

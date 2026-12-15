@@ -26,6 +26,14 @@
 # host's admins an account, from the list host-config published into CT 100
 # (tasks/admin_accounts.yml), before any vendor role. Those three alone:
 # node-config nonint apply-admins.
+#
+# Every play ends with the Beszel monitoring agent (roles/monitor_agent), last
+# so that its skips (no hub) end only that role. Alone, with nothing else from
+# the play: --tags monitor_agent, which is how a hand-built node such as orca
+# or owl gets the agent without the vendor roles. node-config nonint
+# apply-monitor-agent <node> is the front end. On an Intel Max node the tag
+# also runs the intel_xpu monitoring tasks, which come first so that their
+# drop-in is in place before the agent's one restart.
 
 - name: Configure NVIDIA inference nodes
   hosts: nvidia_nodes
@@ -54,6 +62,8 @@
       tags: nvidia_cuda
     - role: llama_server
       tags: llama_server
+    - role: monitor_agent
+      tags: monitor_agent
 
 - name: Configure Intel Max inference nodes
   hosts: intel_xpu_nodes
@@ -77,3 +87,5 @@
       tags: admin_accounts
   roles:
     - intel_xpu
+    - role: monitor_agent
+      tags: monitor_agent
