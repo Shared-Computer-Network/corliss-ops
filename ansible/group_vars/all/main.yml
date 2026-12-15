@@ -101,16 +101,7 @@ litellm_db_password: "{{ lookup('ansible.builtin.password', _zai_secrets_dir ~ '
 # independent. Generated and pinned like master_key so it never silently changes.
 litellm_salt_key: "sk-{{ lookup('ansible.builtin.password', _zai_secrets_dir ~ '/litellm_salt_key chars=digits,abcdef length=48') }}"
 
-# OpenWebUI secrets, same posture/pattern as the litellm pair above (resolved on the
-# control node, persisted under /root/.zai-secrets, stable across rebuilds). db_password
-# is the password for the `openwebui` Postgres role the open-webui role creates on the
-# postgres CT; secret_key signs OpenWebUI's session JWTs — set explicitly so logins
-# survive a rebuild (unset, OpenWebUI writes a random one into DATA_DIR that a fresh CT
-# would regenerate). Hex chars keep db_password clear of percent-encoding in DATABASE_URL.
-openwebui_db_password: "{{ lookup('ansible.builtin.password', _zai_secrets_dir ~ '/openwebui_db_password chars=digits,abcdef length=48') }}"
-openwebui_secret_key: "{{ lookup('ansible.builtin.password', _zai_secrets_dir ~ '/openwebui_secret_key chars=digits,abcdef length=64') }}"
-
-# HappyView secrets, same posture as the litellm/openwebui pairs above. db_password
+# HappyView secrets, same posture as the litellm pair above. db_password
 # is the password for the `happyview` Postgres role; session_secret signs session
 # cookies (64+ chars, must be stable across rebuilds — changing it invalidates all
 # active sessions). token_encryption_key is a base64-encoded 32-byte key for
@@ -121,26 +112,23 @@ happyview_db_password: "{{ lookup('ansible.builtin.password', _zai_secrets_dir ~
 happyview_session_secret: "{{ lookup('ansible.builtin.password', _zai_secrets_dir ~ '/happyview_session_secret chars=ascii_letters,digits length=64') }}"
 happyview_token_encryption_key: "{{ lookup('ansible.builtin.pipe', 'test -f ' ~ _zai_secrets_dir ~ '/happyview_token_key && cat ' ~ _zai_secrets_dir ~ '/happyview_token_key || (openssl rand -base64 32 | tr -d \"\\n\" | tee ' ~ _zai_secrets_dir ~ '/happyview_token_key)') }}"
 
-# Redis auth. Same generate-once-and-persist posture as everything above, and
-# read by TWO roles: the `redis` role renders it as requirepass, and the
-# open-webui role builds it into REDIS_URL — one value resolved on the control
-# node, so the two can never disagree the way a per-role default could. Hex, so
-# it needs no percent-encoding inside that URL.
+# Redis auth. Same generate-once-and-persist posture as everything above. The
+# `redis` role renders it as requirepass. It lives here rather than as a role
+# default so that a future client role reads the same value the server enforces,
+# resolved once on the control node. Hex, so it needs no percent-encoding
+# inside a redis:// URL. (Open WebUI was that client until it was removed.)
 #
 # Named `redis_auth_password` rather than `redis_password` because the role
-# default of that name wraps this one (same idiom as openwebui_oidc_client_secret
-# wrapping corliss_oidc_client_secret); a role default and a group_var sharing a
+# default of that name wraps this one; a role default and a group_var sharing a
 # name would make which one wins depend on precedence rather than on intent.
 redis_auth_password: "{{ lookup('ansible.builtin.password', _zai_secrets_dir ~ '/redis_password chars=digits,abcdef length=48') }}"
 
-# corliss secrets, same posture as the litellm/openwebui/happyview pairs above.
+# corliss secrets, same posture as the litellm/happyview pairs above.
 # db_password is the password for the `corliss` Postgres role; secret_key is
 # Django's SECRET_KEY (signs sessions/CSRF — set explicitly so logins survive a
-# rebuild); oidc_client_secret is the shared secret corliss and Open WebUI's
-# OIDC client both need to agree on.
+# rebuild).
 corliss_db_password: "{{ lookup('ansible.builtin.password', _zai_secrets_dir ~ '/corliss_db_password chars=digits,abcdef length=48') }}"
 corliss_secret_key: "{{ lookup('ansible.builtin.password', _zai_secrets_dir ~ '/corliss_secret_key chars=ascii_letters,digits length=64') }}"
-corliss_oidc_client_secret: "{{ lookup('ansible.builtin.password', _zai_secrets_dir ~ '/corliss_oidc_client_secret chars=digits,abcdef length=48') }}"
 
 # The Beszel hub's OIDC client secret (zai-ops#3 step 4), the second relying
 # party's. Here rather than in either role because two read it: corliss renders
@@ -252,7 +240,7 @@ scn_chat_secret_key: "{{ lookup('ansible.builtin.pipe', 'test -f ' ~ _zai_secret
 # SCN_NOTES_DATABASE_URL the role builds from it.
 #
 # Named scn_notes_db_password to match the role default that consumes it
-# directly — unlike the redis/openwebui pairs, nothing wraps this one under a
+# directly — unlike the redis pair, nothing wraps this one under a
 # second name, because only the one role reads it.
 #
 # The file it reads keeps its pre-rename name, sync_relay_db_password, as does

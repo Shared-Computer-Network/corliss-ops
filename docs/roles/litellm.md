@@ -33,10 +33,10 @@ The role also installs an **always-on CPU embedding server** on this same CT: a
 `llama-server --embedding` bound to `127.0.0.1:{{ litellm_embedding_port }}` serving
 `nomic-embed-text-v1.5`, registered in `config.yaml` as the model
 `{{ litellm_embedding_model_name }}`. This guarantees the cluster *always* has an
-embedding model (which RAG clients like a future OpenWebUI need) **independent of the
+embedding model (which RAG clients need) **independent of the
 GPU inference nodes**, which are intermittent. The reasoning for co-locating rather
 than a separate CT: embeddings are reached *through* litellm
-(`OpenWebUI → litellm → backend`), so they can never be more available than litellm
+(`client → litellm → backend`), so they can never be more available than litellm
 itself — putting the floor in this CT makes its availability *equal* litellm's, with
 no extra failure domain. The binary is a **prebuilt CPU llama.cpp release** (not a
 source build) so the lean proxy CT never grows a C++ toolchain; the GGUF is small
@@ -68,11 +68,10 @@ source build) so the lean proxy CT never grows a C++ toolchain; the GGUF is smal
 | Ensure started + enabled | `ansible.builtin.systemd` | Running now + on boot. |
 | Flush handlers | `meta: flush_handlers` | Bring the daemon up with final config *before* the smoke test. By now the client is generated and the schema migrated, so startup connects to a ready DB. |
 | Wait for the port + health check | `wait_for` (`127.0.0.1:4000`) + `uri` (`/health/liveliness`) | Liveness proves the app booted and reached the migrated DB — not merely that the port is open. |
-| Mint the Open WebUI virtual key | `stat` + `uri` (POST `/key/generate`) + `copy`, all `delegate_to: localhost` | **F1 fix.** Open WebUI must never hold the master key. `/key/generate` returns a NEW key every call, so this is generate-once guarded: `stat` the control node's secrets file first, only call the API and persist a result when it's absent. `uri` (not a shelled-out `curl`) keeps the master key off argv. `models: []` grants full model access without admin scope. |
 | Read the teams LiteLLM already has | `ansible.builtin.uri` (GET `/team/list`) | The idempotency read for the two rows below. `/team/new` has no generate-if-absent and mints a fresh `team_id` every call, so the existing aliases have to be known before anything is created. |
 | Create the tier teams that are missing | `ansible.builtin.uri` (POST `/team/new`), looped over `litellm_tiers` | One team per SCN tier slug. Corliss scopes members' keys to these by `team_alias`, so a missing team is what stops a tier's members getting keys. |
 | Keep the existing tier teams' limits declarative | `ansible.builtin.uri` (POST `/team/update`), looped | Budgets and rate limits are config: editing `litellm_tiers` and re-running must move them. Creation alone can't — it's skipped once the team exists — which would make the numbers in git a description of whatever the first run happened to set. |
-| Mint the Corliss provisioner key | `stat` + `uri` (POST `/user/new`, `user_role: proxy_admin`, `auto_create_key: true`) + `copy`, all `delegate_to: localhost` | Corliss issues members' keys, which needs admin scope — so unlike Open WebUI's key this belongs to a `proxy_admin` user. Still not the master key. Generate-once by the same `stat`-first guard, for the same reason: a successful call returns a brand-new secret every time. |
+| Mint the Corliss provisioner key | `stat` + `uri` (POST `/user/new`, `user_role: proxy_admin`, `auto_create_key: true`) + `copy`, all `delegate_to: localhost` | Corliss issues members' keys, which needs admin scope — so this belongs to a `proxy_admin` user rather than being a plain virtual key. Still not the master key. Generate-once by the same `stat`-first guard, for the same reason: a successful call returns a brand-new secret every time. |
 | Render the `zai-litellm-key` admin env | `file` + `copy`, `delegate_to: localhost` | Writes `/etc/zai-litellm/admin.env` (`0600`) on the control node — `LITELLM_API_BASE` + `LITELLM_MASTER_KEY`, the bits [`bin/zai-litellm-key`](../../bin/zai-litellm-key) can't carry in git. Same idiom as the backup role's `/etc/zai-backup/restic.env`. Re-rendered every run (not generate-once — it's just the current master key + address, not a secret with its own lifecycle). |
 | *(floor embedder)* Wait + embedding smoke test | `wait_for` + `uri` (POST `/v1/embeddings`) | Runs after the flush (so a changed unit is restarted). A returned vector proves the server booted in embeddings mode and the model loaded. |
 | Record the manifest | `include_role: manifest` (`litellm_version`) | Last task, after the smoke test, so a service that failed it never claims a version. Writes `litellm.json` to Garage for Corliss's `/systems/`. Warns and carries on if the write fails. See [`manifest`](manifest.md). |
@@ -133,32 +132,22 @@ ssh root@10.1.1.<ctid> 'grep MASTER_KEY /etc/litellm/litellm.env'
 
 The admin UI login is username `admin`, password = that full `sk-…` master key.
 
-Two further secrets are minted by *tasks* rather than by a lookup, because
-LiteLLM has to generate them: `openwebui_litellm_key` and
-`corliss_litellm_provisioner_key`, both persisted `0600` under `/root/.zai-secrets`
-on CT 100 and both guarded generate-once by a `stat` (the API mints a new secret
-on every successful call). Losing either file is not destructive but is not free:
+One further secret is minted by a *task* rather than by a lookup, because
+LiteLLM has to generate it: `corliss_litellm_provisioner_key`, persisted `0600`
+under `/root/.zai-secrets` on CT 100 and guarded generate-once by a `stat` (the
+API mints a new secret on every successful call). Losing the file is not
+destructive but is not free:
 the next run mints a replacement and leaves the old key live and unused in
 LiteLLM until it is deleted by hand.
 
-### Four key-management paths, kept deliberately separate
+### Three key-management paths, kept deliberately separate
 
 The master key above should only ever be used by CT 100 (Ansible + the
-`zai-litellm-key` CLI) and the admin UI. Everything else gets one of four
+`zai-litellm-key` CLI) and the admin UI. Everything else gets one of three
 narrower things, matching how each consumer actually authenticates:
 
-- **Open WebUI (chat)** gets one scoped, non-admin **virtual key**
-  (`openwebui_litellm_key`, minted by the task above and persisted at
-  `/root/.zai-secrets/openwebui_litellm_key`) — not the master key, and not
-  one key per human, because Open WebUI has no way to swap its outbound key
-  per logged-in user (`OPENAI_API_KEY` is one app-wide env var). Per-member
-  visibility instead comes from `ENABLE_FORWARD_USER_INFO_HEADERS=true` (set
-  by the [`open-webui`](open-webui.md) role): Open WebUI forwards each
-  member's id/email/name as headers, and litellm auto-creates a "End User"
-  record from them, so spend can be attributed and (later) budgeted/blocked
-  per person — with no secret ever minted or handed to a member.
-- **Raw API access** (scripts, IDE plugins, curl — anything outside Open
-  WebUI with no session to attach an identity to) gets a real per-person
+- **Raw API access** (scripts, IDE plugins, curl — anything with no session
+  to attach an identity to) gets a real per-person
   **virtual key**, because there's no other way to authenticate it. Minted
   with [`bin/zai-litellm-key`](../../bin/zai-litellm-key) (`create <name>`),
   which reads `/etc/zai-litellm/admin.env` (rendered by this role) to talk to
@@ -170,14 +159,14 @@ narrower things, matching how each consumer actually authenticates:
 
 **`/key/generate` returns a brand-new key on every call** — there is no
 "generate if absent" behavior on litellm's side, so any code that mints a key
-must guard reuse itself (as the Ansible task above does for
-`openwebui_litellm_key`) or accept that repeat calls mint distinct keys (as
+must guard reuse itself (as the Ansible task does for
+`corliss_litellm_provisioner_key`) or accept that repeat calls mint distinct keys (as
 `zai-litellm-key create` deliberately does — see its own header comment).
 
 - **Corliss (members' self-service keys)** gets a **provisioner key** —
   `corliss_litellm_provisioner_key`, minted by the task above and persisted at
   `/root/.zai-secrets/corliss_litellm_provisioner_key`. This one is *admin*
-  scope, unlike Open WebUI's, because Corliss mints and deletes members' keys on
+  scope, because Corliss mints and deletes members' keys on
   their behalf and `/key/*` management is admin-only. It is still **not the
   master key**: it belongs to a `proxy_admin` *user* (`corliss-provisioner`), so
   a compromised Corliss costs one revocation, where the master key would cost a
@@ -195,8 +184,8 @@ must guard reuse itself (as the Ansible task above does for
   that can act on anyone's behalf. It now lives in the one place that does
   provision.
 
-- **scn-chat** gets one shared, non-admin **virtual key**, the same shape as
-  Open WebUI's, aliased `SCN-Chat Global`, with no budget or rate limit.
+- **scn-chat** gets one shared, non-admin **virtual key**, aliased
+  `SCN-Chat Global`, with no budget or rate limit.
   Unlike every other key here, **it was created by hand in the
   LiteLLM admin UI**, not by Ansible: scn-chat reads its providers from its own
   `/admin`, not from an env file, so there is nothing to render it into. It is
@@ -254,7 +243,7 @@ ssh root@10.1.1.<ctid> 'systemctl is-active litellm'
 ssh root@10.1.1.<ctid> 'curl -fs http://127.0.0.1:4000/health/liveliness'   # alive
 ssh root@<postgres-ip> "su - postgres -c 'psql -l'" | grep litellm          # DB present
 
-# Floor embedder: up on loopback, and reachable through litellm (the OpenWebUI path).
+# Floor embedder: up on loopback, and reachable through litellm (the RAG client path).
 ssh root@10.1.1.<ctid> 'systemctl is-active llama-embed'
 ssh root@10.1.1.<ctid> 'curl -fs http://127.0.0.1:8090/v1/embeddings \
   -H "Content-Type: application/json" \
@@ -271,26 +260,13 @@ ssh root@10.1.1.<ctid> 'ldd /opt/llama-embed/dist/llama-server | grep -i "not fo
 # use Ansible's Python uri module instead). CT 100 already routes to the
 # litellm CT's real address, no ssh needed.
 
-# Open WebUI's virtual key exists and is NOT the master key (F1):
-diff <(cat /root/.zai-secrets/openwebui_litellm_key) <(cat /root/.zai-secrets/litellm_master_key) \
-  && echo "BAD: same as master key" || echo "OK: distinct key"
-# It works for normal (non-admin) calls...
-curl -s -o /dev/null -w '%{http_code}\n' http://10.1.1.<ctid>:4000/v1/models \
-  -H "Authorization: Bearer $(cat /root/.zai-secrets/openwebui_litellm_key)"   # expect 200
-# ...but is rejected for admin-only actions. LiteLLM returns 401 (not 403) for
-# "authenticated but not permitted" here — expect 401, not 200:
-curl -s -o /dev/null -w '%{http_code}\n' http://10.1.1.<ctid>:4000/key/generate \
-  -X POST -H "Authorization: Bearer $(cat /root/.zai-secrets/openwebui_litellm_key)" \
-  -H 'Content-Type: application/json' -d '{}'
-
 # The tier teams Corliss resolves by alias exist:
 curl -s http://10.1.1.<ctid>:4000/team/list \
   -H "Authorization: Bearer $(echo sk-$(cat /root/.zai-secrets/litellm_master_key))" \
   | jq -r '.[].team_alias'          # expect level-0, level-1, level-2
 
 # Corliss's provisioner key exists, is distinct from the master key, and CAN do
-# admin work — the opposite of the Open WebUI assertion above, and the whole
-# premise of not handing Corliss the master key. Expect 200, not 401:
+# admin work — the whole premise of not handing Corliss the master key. Expect 200, not 401:
 diff <(cat /root/.zai-secrets/corliss_litellm_provisioner_key) \
      <(echo "sk-$(cat /root/.zai-secrets/litellm_master_key)") \
   && echo "BAD: same as master key" || echo "OK: distinct key"
@@ -303,17 +279,13 @@ zai-litellm-key list
 
 ## Notes
 
-- **`openwebui_litellm_key` is the first generated secret in this repo that
-  isn't a pure lookup.** Every other secret (`litellm_master_key`,
-  `openwebui_secret_key`, etc.) is a `password`/`pipe` lookup — no network
-  call, resolvable in any play order. This one can only be produced by
-  calling this role's own live `/key/generate` endpoint, so
-  [`open-webui`](open-webui.md)'s play will now hard-fail at *provisioning*
-  time (not just at chat runtime) if this role's play has never successfully
-  minted it. That's intentional (fail loud beats silently deploying a
-  master-key fallback), but it's a new class of ordering dependency — a full
-  `provision.yml` run satisfies it (litellm before open-webui), but there is
-  no path to provisioning open-webui before litellm has run at least once.
+- **`corliss_litellm_provisioner_key` isn't a pure lookup.** Every other
+  secret (`litellm_master_key`, `litellm_salt_key`, etc.) is a
+  `password`/`pipe` lookup — no network call, resolvable in any play order.
+  This one can only be produced by calling this role's own live API, so the
+  corliss play reads an empty file until this role's play has succeeded
+  once. That ordering dependency is why `provision.yml` runs litellm before
+  corliss; there is no path to a working `/api/` before litellm has run.
 - **`DATABASE_URL` is required even with `STORE_MODEL_IN_DB=true`** — the model
   store *is* that database; a missing/invalid DSN fails the provision-time
   `prisma migrate deploy`.
@@ -341,8 +313,7 @@ zai-litellm-key list
 - **nomic wants task-instruction prefixes — that's the *client's* job, not this role's.**
   `nomic-embed-text-v1.5` expects `search_document:` on indexed chunks and
   `search_query:` on queries; without them retrieval quality drops. LiteLLM passes the
-  input through verbatim, so **OpenWebUI's RAG pipeline must add the prefixes** when it
-  is built. Flagged here so mediocre retrieval isn't re-debugged as a model problem.
+  input through verbatim, so **a RAG client must add the prefixes** itself. Flagged here so mediocre retrieval isn't re-debugged as a model problem.
 - **nomic's full 8192 context needs rope scaling.** llama.cpp defaults to 2048; the
   unit passes `--ctx-size 8192 --batch-size 8192 --rope-scaling yarn --rope-freq-scale 0.75`
   so full-length RAG chunks aren't silently truncated.

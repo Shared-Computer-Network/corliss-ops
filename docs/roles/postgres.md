@@ -1,7 +1,7 @@
 # Role: `postgres`
 
 Installs [PostgreSQL](https://www.postgresql.org/) **natively** as the cluster's
-internal database server, backing the other services (litellm, open-webui).
+internal database server, backing the other services (litellm, corliss, happyview, scn-notes).
 
 - **Source:** [`ansible/roles/postgres/`](../../ansible/roles/postgres/)
 - **Applied by:** [`provision.yml`](../../ansible/provision.yml) (configure play, `hosts: postgres`)
@@ -68,7 +68,7 @@ ssh root@10.1.1.<ctid> "su - postgres -c \"psql -c 'SELECT version()'\""
   before `systemd-networkd` has assigned `10.1.1.<ctid>`, fails to bind it, and —
   because a failed bind on a *listed* address is a `WARNING`, not `FATAL` — comes
   up serving loopback only. systemd calls that a clean start and `systemctl
-  --failed` stays empty, so every dependent service (happyview, open-webui,
+  --failed` stays empty, so every dependent service (happyview,
   litellm, corliss) goes down with nothing anywhere reporting a fault. `'*'` binds
   whatever exists whenever it exists, which deletes the ordering dependency rather
   than sequencing around it with `After=network-online.target`. It is safe *only*

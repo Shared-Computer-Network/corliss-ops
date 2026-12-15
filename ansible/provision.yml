@@ -57,7 +57,8 @@
 
     - name: Fail fast if a CTID is recorded under a name the blueprint dropped
       # A service renamed in inventory/hosts.yml keeps its CTID under the old
-      # name in local.yml until rename-service.yml moves it. Every blueprint
+      # name in local.yml until rename-service.yml moves it, and a retired one
+      # until retire-service.yml forgets it. Every blueprint
       # service has a default_ctid; a host with a ctid and none is that old
       # name. Without this, the new name reads as unassigned and the message
       # below sends the operator to scn-config, where assigning it a fresh
@@ -70,6 +71,8 @@
           {{ _stale_names | join(', ') }} has a CTID in inventory/local.yml but
           is no longer a service in the blueprint. If it was renamed, run:
           ansible-playbook rename-service.yml -e old=<old name> -e new=<new name>
+          If it was retired, run:
+          ansible-playbook retire-service.yml -e service=<old name>
       vars:
         _stale_names: >-
           {{ groups['service_containers']
@@ -199,9 +202,9 @@
 # redis sits beside postgres because it is the same kind of thing: a data
 # foundation the apps above it consume. It has no dependencies of its own (one
 # apt package, one config file), so its position here is about grouping the
-# stores, not about ordering — it only has to precede open-webui, which builds
-# its REDIS_URL from this host's derived address.
-- name: Configure Redis (the back-channel logout revocation store)
+# stores, not about ordering. Nothing consumes it now that Open WebUI is gone
+# beyond Corliss's health probe; see docs/roles/redis.md.
+- name: Configure Redis
   hosts: redis
   gather_facts: true
   roles:
@@ -230,25 +233,12 @@
 # /root/.zai-secrets/corliss_litellm_provisioner_key. On a fresh cluster that
 # file does not exist until litellm has run once, so the reverse order renders
 # an empty LITELLM_PROVISIONER_KEY and /api/ comes up permanently unable to
-# issue anything. Same class of ordering dependency open-webui already has, and
-# safe to satisfy this way because litellm depends only on postgres.
+# issue anything. Safe to satisfy this way because litellm depends only on postgres.
 - name: Configure Corliss (ATProto -> OIDC login bridge)
   hosts: corliss
   gather_facts: true
   roles:
     - corliss
-
-# open-webui runs AFTER postgres (its role creates the openwebui role + database ON
-# the postgres CT, delegate_to: postgres) and conceptually after litellm (it talks to
-# the litellm CT as its OpenAI-compatible chat + embedding backend). A full
-# provision.yml run satisfies this; a --limit open-webui run still needs postgres
-# provisioned (its host facts + SSH reachability are required for the delegated DB
-# tasks) and litellm reachable for chat/embeddings to work at runtime.
-- name: Configure Open WebUI
-  hosts: open-webui
-  gather_facts: true
-  roles:
-    - open-webui
 
 # scn-chat reads its admins from the cluster admin roster in a pre_task (the
 # pds play's idiom); the role only renders ADMIN_DIDS from it. The app reads

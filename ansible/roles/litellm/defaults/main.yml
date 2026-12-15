@@ -92,7 +92,7 @@ litellm_model_list: []
 # --- Floor embedder ---------------------------------------------------------
 # An always-on, CPU-only `llama-server --embedding` co-located in THIS CT, giving
 # the cluster a baseline embedding model that is up whenever litellm is — independent
-# of the GPU inference nodes (which are intermittent). RAG clients (OpenWebUI) reach
+# of the GPU inference nodes (which are intermittent). RAG clients reach
 # embeddings through litellm, so embeddings can never be more available than litellm
 # anyway; co-locating makes the floor's availability == litellm's, with no extra
 # failure domain. Bound to loopback; litellm's config.yaml routes the model_name here.

@@ -1,7 +1,7 @@
 ---
 # corliss — the cluster's ATProto→OIDC login bridge. A Django app run natively
 # under systemd (gunicorn), Postgres-backed, fronted by Caddy — same shape as
-# litellm/open-webui, including how it's installed: the source is cloned from
+# litellm, including how it's installed: the source is cloned from
 # Shared-Computer-Network/corliss-web at corliss_version (ADR-0006). Updating the app is a
 # new tag, from a bump in defaults/main.yml or `scn-config nonint set-version`,
 # plus a replay of this role (ADR-0012).
@@ -59,7 +59,7 @@
       ansible-playbook set-registry.yml -e key=migrate
 
 # --- Provision the corliss role + database on the postgres CT ---------------
-# Identical delegated `su - postgres -c psql` idiom to litellm/open-webui/
+# Identical delegated `su - postgres -c psql` idiom to litellm/
 # happyview — the postgres CT's superuser is reachable only via local peer auth
 # on that CT, never over TCP. Probe-then-branch (psql has no CREATE ... IF NOT
 # EXISTS); no_log on the password-bearing tasks.
@@ -200,7 +200,7 @@
   notify: restart corliss
 
 # --- uv + a managed CPython (the app pins 3.15 in its committed .python-version;
-# Debian 13 ships 3.13, so uv fetches its own — exactly like open-webui) --------
+# Debian 13 ships 3.13, so uv fetches its own) -----------------------------------
 
 - name: Ensure CA certificates are present for the uv + package downloads
   ansible.builtin.apt:
@@ -219,7 +219,7 @@
   check_mode: false
 
 # Install uv reproducibly from the pinned, checksummed release tarball — NOT a
-# `curl | sh` of a moving installer. Same idiom as the open-webui role.
+# `curl | sh` of a moving installer.
 - name: Install the pinned uv binary
   when: corliss_uv_version not in (corliss_uv_installed.stdout | default(''))
   block:
@@ -306,7 +306,7 @@
   # lands outside corliss_home — a missed env var, or uv satisfying the request
   # from a system 3.15 someone installed — the daemon would fail to exec it
   # under ProtectHome=true. Fail loud at provision time instead of with a
-  # cryptic unit start failure. Same guard as the open-webui role.
+  # cryptic unit start failure.
   ansible.builtin.command:
     cmd: >-
       {{ corliss_venv }}/bin/python -c "import sys; print(sys._base_executable)"

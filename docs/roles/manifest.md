@@ -60,7 +60,6 @@ them now.
 | `redis.json` | [`redis`](redis.md) | `dpkg-query {{ redis_package }}` |
 | `litellm.json` | [`litellm`](litellm.md) | `litellm_version` |
 | `corliss.json` | [`corliss`](corliss.md) | the tag `corliss_version` resolved to |
-| `open-webui.json` | [`open-webui`](open-webui.md) | `openwebui_version` |
 | `happyview.json` | [`happyview`](happyview.md) | `happyview_version` |
 | `scn-notes.json` | [`scn_notes`](scn_notes.md) | `scn_notes_version` |
 | `pds.json` | [`pds`](pds.md) | `pds_version` |

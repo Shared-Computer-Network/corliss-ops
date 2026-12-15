@@ -1,0 +1,195 @@
+---
+# Forget a service the blueprint (inventory/hosts.yml) has dropped.
+#
+#   ansible-playbook retire-service.yml -e service=open-webui
+#
+# The inventory name keys the service's CTID in the git-ignored
+# inventory/local.yml, its Beszel system, and its manifest in Garage. Once the
+# blueprint drops the service, provision.yml refuses to start while local.yml
+# still records a CTID under that name, because it cannot tell a retired
+# service from a renamed one. This is the retirement half of that check;
+# rename-service.yml is the other.
+#
+# Run it once per cluster, after checking out the release that drops the
+# service, while its container is still running (so its monitoring agent can be
+# stopped before its Beszel system is deleted). Then destroy the container on
+# the Proxmox host and drop whatever the service kept elsewhere, as that
+# release's notes say: this playbook touches no container and no database.
+#
+# What it removes: the CTID from local.yml, the Beszel system, and the
+# <service>.json manifest Corliss's /systems/ reads. What it keeps: the
+# service's deploy records under deploys/<service>/ in Garage, which are the
+# history of what ran and are read by nothing once the service is gone.
+#
+# Safe to re-run. Once local.yml has nothing under the name it says so, and the
+# Garage and Beszel steps find nothing to delete.
+#
+# Every play is any_errors_fatal: a failure in one must stop the plays after
+# it, which run on other hosts and would otherwise carry on.
+
+- name: Check the retirement and find what to remove
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    runtime_inventory: "{{ playbook_dir }}/inventory/local.yml"
+  tasks:
+    - name: Require the name
+      ansible.builtin.assert:
+        that: service | default('') | length > 0
+        fail_msg: "Pass -e service=<name in local.yml>."
+
+    # Read as a file: groups[] also holds every name local.yml records, so it
+    # cannot tell the blueprint's services from a retired one.
+    - name: Read the blueprint's services
+      ansible.builtin.set_fact:
+        blueprint_services: >-
+          {{ (lookup('file', playbook_dir ~ '/inventory/hosts.yml') | from_yaml)
+             .all.children.service_containers.hosts | list }}
+
+    - name: Require the name to be out of the blueprint
+      ansible.builtin.assert:
+        that: service not in blueprint_services
+        fail_msg: >-
+          '{{ service }}' is still a service in inventory/hosts.yml. Retire it
+          from the blueprint first; this playbook only forgets what the
+          blueprint has already dropped.
+
+    # errors='ignore' → empty string when the file doesn't exist yet; 'or {}'
+    # turns that (and an empty file) into an empty mapping.
+    - name: Load the runtime inventory
+      ansible.builtin.set_fact:
+        runtime_data: "{{ (lookup('file', runtime_inventory, errors='ignore') | from_yaml) or {} }}"
+
+    - name: Find what is recorded under the name
+      ansible.builtin.set_fact:
+        recorded: "{{ runtime_data.get('all', {}).get('children', {}).get('service_containers', {}).get('hosts', {}) or {} }}"
+
+    - name: Note whether there is anything to remove
+      ansible.builtin.set_fact:
+        retire_needed: "{{ service in recorded }}"
+
+    - name: Report a retirement already done, or never needed
+      ansible.builtin.debug:
+        msg: "Nothing is recorded under '{{ service }}' in inventory/local.yml; nothing to remove there."
+      when: not retire_needed
+
+# Matches no host once local.yml no longer records the name, so a re-run skips
+# it. Unreachable is tolerated: a container already destroyed has no agent left
+# to re-enroll.
+- name: Stop the service's monitoring agent
+  hosts: "{{ service }}"
+  gather_facts: false
+  any_errors_fatal: true
+  ignore_unreachable: true
+  tasks:
+    - name: Stop beszel-agent
+      ansible.builtin.systemd_service:
+        name: beszel-agent
+        state: stopped
+      register: retire_agent_stop
+      # A CT the agent never reached (no hub when it was provisioned) has no
+      # unit, and nothing to stop.
+      failed_when: >-
+        retire_agent_stop is failed
+        and 'Could not find' not in (retire_agent_stop.msg | default(''))
+      when: hostvars['beszel'].ctid is defined
+
+# On the hub CT against 127.0.0.1, where Ansible uses the superuser, as the
+# monitor_agent role's smoke test does.
+- name: Delete the service's Beszel system
+  hosts: beszel
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Delete the system record
+      when: ctid is defined
+      block:
+        - name: Sign in to the hub as the superuser
+          ansible.builtin.uri:
+            url: "http://127.0.0.1:{{ beszel_port }}/api/collections/_superusers/auth-with-password"
+            method: POST
+            body_format: json
+            body:
+              identity: "{{ beszel_superuser_email }}"
+              password: "{{ beszel_superuser_password }}"
+          register: retire_hub_auth
+          no_log: true
+
+        - name: Find the service's system
+          ansible.builtin.uri:
+            url: "http://127.0.0.1:{{ beszel_port }}/api/collections/systems/records?filter={{ retire_filter | urlencode }}"
+            headers:
+              Authorization: "{{ retire_hub_auth.json.token }}"
+          vars:
+            retire_filter: "name='{{ service }}'"
+          register: retire_system
+
+        - name: Delete it
+          ansible.builtin.uri:
+            url: "http://127.0.0.1:{{ beszel_port }}/api/collections/systems/records/{{ item.id }}"
+            method: DELETE
+            headers:
+              Authorization: "{{ retire_hub_auth.json.token }}"
+            status_code: 204
+          loop: "{{ retire_system.json['items'] }}"
+          loop_control:
+            label: "{{ item.name }} ({{ item.id }})"
+          changed_when: true
+
+- name: Drop the service's manifest and its CTID
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    runtime_inventory: "{{ playbook_dir }}/inventory/local.yml"
+  tasks:
+    - name: Load the manifest role's defaults (Garage endpoint and region)
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/roles/manifest/defaults/main.yml"
+        name: defaults_manifest
+
+    # Not gated on retire_needed: a re-run after local.yml was written still
+    # finishes a manifest delete that failed the first time. Deleting an
+    # object that is not there succeeds.
+    - name: Delete the service's manifest
+      amazon.aws.s3_object:
+        bucket: "{{ manifest_bucket }}"
+        endpoint_url: "{{ defaults_manifest.manifest_endpoint_url }}"
+        region: "{{ defaults_manifest.manifest_region }}"
+        access_key: "{{ manifest_writer_access_key }}"
+        secret_key: "{{ manifest_writer_secret_key }}"
+        mode: delobj
+        object: "{{ service }}.json"
+      when: hostvars['object-store'].ctid is defined
+
+    # Replaced level by level rather than with a recursive combine, which
+    # would merge the old key back in. Every sibling (the domain, the other
+    # assignments, the inference-node roster) is carried over as it was.
+    - name: Forget the CTID
+      when: retire_needed | bool
+      block:
+        - name: Drop the name from the runtime inventory
+          ansible.builtin.set_fact:
+            runtime_data: "{{ runtime_data | combine({'all': _all}) }}"
+          vars:
+            _hosts: "{{ recorded | dict2items | rejectattr('key', 'equalto', service) | items2dict }}"
+            _svc: "{{ runtime_data.all.children.service_containers | combine({'hosts': _hosts}) }}"
+            _children: "{{ runtime_data.all.children | combine({'service_containers': _svc}) }}"
+            _all: "{{ runtime_data.all | combine({'children': _children}) }}"
+
+        - name: Write the runtime inventory
+          ansible.builtin.copy:
+            dest: "{{ runtime_inventory }}"
+            content: "{{ runtime_data | to_nice_yaml(indent=2) }}"
+            mode: "0644"
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: >-
+          {{ service }} is forgotten (it held CTID
+          {{ recorded.get(service, {}).get('ctid', '-') }}). Next: destroy that
+          container on the Proxmox host, and drop what the service kept
+          elsewhere as the release notes say.

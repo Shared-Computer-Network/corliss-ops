@@ -36,10 +36,10 @@
 - name: Apply pending restarts before validation
   ansible.builtin.meta: flush_handlers
 
-# The listener on the INTERNAL address is the feature being shipped: open-webui
+# The listener on the INTERNAL address is the feature being shipped: a client
 # reaches this from a different CT, so a loopback-only PING would prove nothing
 # about the thing that has to work. Authenticating here also proves requirepass
-# and the password the open-webui role will put in its REDIS_URL agree.
+# and the shared group_vars password a client would use agree.
 #
 # The password goes in REDISCLI_AUTH rather than `-a`, for two reasons: `-a`
 # puts it on the command line where any user on the CT can read it out of `ps`,
