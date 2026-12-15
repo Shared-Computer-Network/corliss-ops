@@ -57,11 +57,11 @@ runtime comes from the toolkit.
 | Require a stack for the build | `assert` | The build names the stack's toolkit; without a stack there is none. |
 | Create the `ai` and `inference` groups and the `inference` user | `group`, `user` (system, nologin, `append`) | Adopts the hand-made ones as they are: their ids, and the `ai` group's other members, are left alone. |
 | Create the config directory | `file` (`root:ai` 2750) | `/etc/inference`: the scripts and the key. Group `ai` reads it; writing a script takes sudo, since the key is there too. |
-| Create the build directories | `file` (root 0755) | `/opt/inference`, its `src/` and `llama.cpp/`. Root-owned, so the binary a service runs can't be changed by the service. |
+| Create the build directories | `file` | `/opt/inference` and its `src/` are `root:ai` 2775, the `ai` group's workspace as orca and owl were set up. `llama.cpp/` is root's alone (0755), so only this role changes the builds scripts run. The service writes none of it (`ProtectSystem=strict`). |
 | Require the model store | `stat`, `assert` | `/srv/ai-models` must exist. Models are staged by hand (a gap, below). |
 | Read the GPUs' compute capability, name the build | `command: nvidia-smi`, `set_fact` | `8.6` → `sm86`. The build directory names the release, the architecture and the toolkit, so each combination is its own build. |
 | Install the build toolchain | `apt` | `build-essential`, `cmake`, `git`, `ccache`. |
-| Build llama.cpp | `git` (tag, depth 1), `shell: cmake` (`creates:`) | Only when that build's `bin/llama-server` is missing. Static (`BUILD_SHARED_LIBS=OFF`), `GGML_CUDA=ON`, the detected architecture, the stack's `nvcc`, and the stack's `llama_cmake_flags`. Installs into its own prefix. |
+| Build llama.cpp | `git` (tag, depth 1), `shell: cmake` (`creates:`) | Only when that build's `bin/llama-server` is missing, and not in `--check` (nothing is fetched there). Static (`BUILD_SHARED_LIBS=OFF`), `GGML_CUDA=ON`, the detected architecture, the stack's `nvcc`, and the stack's `llama_cmake_flags`. Installs into its own prefix. |
 | Look for the key on CT 100, read it on the node, settle it | `stat` (delegated), `slurp`, `set_fact` | The key's record is CT 100's `/root/.zai-secrets/inference_key_<node>`. A key already on the node is adopted; a node with none gets a generated one. `no_log` throughout. |
 | Refuse two different keys | `assert` | Both exist and differ: LiteLLM holds the node's, so overwriting it would cut the node off. Nothing is changed; the operator puts the right one in CT 100's file. |
 | Record the node's key on CT 100 | `copy` (delegated, 0600) | First run on a hand-built node: CT 100 learns the key LiteLLM already has. |

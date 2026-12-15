@@ -52,17 +52,23 @@
     group: ai
     mode: "2750"
 
+# /opt/inference and its src/ are the ai group's workspace, as orca and owl
+# were set up: people in ai put sources and apps there. The managed builds
+# are root's alone, so only a run of this role changes what a script execs.
+# The service writes none of it either way (ProtectSystem=strict).
 - name: Create the build directories
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ item.path }}"
     state: directory
     owner: root
-    group: root
-    mode: "0755"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
   loop:
-    - "{{ inference_root }}"
-    - "{{ inference_root }}/src"
-    - "{{ inference_root }}/llama.cpp"
+    - {path: "{{ inference_root }}", group: ai, mode: "2775"}
+    - {path: "{{ inference_root }}/src", group: ai, mode: "2775"}
+    - {path: "{{ inference_root }}/llama.cpp", group: root, mode: "0755"}
+  loop_control:
+    label: "{{ item.path }}"
 
 # Models are staged by hand (large, and re-downloadable), so the store is only
 # checked: its owner, mode and ACL are whoever staged them.
@@ -139,6 +145,9 @@
         chdir: "{{ inference_root }}/src/llama.cpp-{{ llama_cpp_version }}"
         executable: /bin/bash
         creates: "{{ inference_build_dir }}/bin/llama-server"
+      # A dry run fetches nothing, so there is nothing to build; the build
+      # runs only when this build's binary is missing anyway.
+      when: not ansible_check_mode
 
 # --- Key -----------------------------------------------------------------------------
 
