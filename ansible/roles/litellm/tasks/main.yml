@@ -243,7 +243,7 @@
 
 - name: Stage the nomic embedding GGUF
   # Small enough (~274 MB) to fetch at provision time over the host NAT, unlike the
-  # multi-GB chat GGUFs the llama_server role stages by hand.
+  # multi-GB chat GGUFs staged by hand on the inference nodes.
   ansible.builtin.get_url:
     url: "{{ llama_embed_model_url }}"
     dest: "{{ llama_embed_model_dir }}/{{ llama_embed_model_file }}"

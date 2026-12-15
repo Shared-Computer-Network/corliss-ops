@@ -101,7 +101,7 @@ litellm_embedding_model_name: nomic-embed-text
 litellm_embedding_port: 8090            # loopback only; MUST differ from litellm_port
 
 # Prebuilt CPU llama.cpp release — a downloaded binary, NOT a source build, so the
-# lean proxy CT never grows a C++ toolchain (the llama_server role builds from source
+# lean proxy CT never grows a C++ toolchain (the inference role builds from source
 # only to autodetect a GPU's CUDA arch, which is irrelevant here). The ubuntu-x64
 # asset is a CPU build; its binary + co-located .so libs extract FLAT under one
 # versioned dir, which we strip to a stable dist/. Releases:
