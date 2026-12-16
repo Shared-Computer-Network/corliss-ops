@@ -1,13 +1,16 @@
 ---
-# Upgrade the Debian packages on the service containers and the inference
-# nodes, or report what is pending without touching anything.
+# Upgrade the Debian packages on the containers (the service CTs and CT 100,
+# the control node) and the inference nodes, or report what is pending
+# without touching anything.
 #
 #   ansible-playbook apt-upgrade.yml                          # check (the default)
 #   ansible-playbook apt-upgrade.yml -e upgrade_action=apply  # upgrade, then check
 #   ansible-playbook apt-upgrade.yml --limit proxy            # one CT
+#   ansible-playbook apt-upgrade.yml --limit control          # CT 100
 #   ansible-playbook apt-upgrade.yml --limit inference_nodes  # only the nodes
 #
-# Ends with two Summaries, one for the CTs and one for the nodes: a line per
+# Ends with two Summaries, one for the CTs (CT 100's line is `control`) and
+# one for the nodes: a line per
 # machine, `current` only when nothing is pending, no pin is behind and (on a
 # node) no reboot is waiting. A machine that could not be reached gets no line,
 # and its failure is in the PLAY RECAP.
@@ -38,8 +41,10 @@
 #
 # The Proxmox host is updated by hand: CT 100 has no SSH path to it (ADR-0008).
 
-- name: Upgrade or check Debian packages on the service containers
-  hosts: service_containers
+# CT 100 is in this play, upgrading itself over its local connection while the
+# run goes on, as the control_node role's full upgrade already does.
+- name: Upgrade or check Debian packages on the containers
+  hosts: service_containers:control_node
   gather_facts: false
   vars:
     upgrade_mode: "{{ upgrade_action | default('check') }}"
@@ -52,10 +57,11 @@
     host_pins: "{{ apt_pins.get(inventory_hostname, []) }}"
   tasks:
     # A service with no CTID has no container and no address, so a run without
-    # --limit leaves it out rather than failing to reach it.
+    # --limit leaves it out rather than failing to reach it. The control node
+    # has no ctid by design, so it is never skipped for that (as in ct-health.yml).
     - name: Skip a service with no CTID
       ansible.builtin.meta: end_host
-      when: ctid is not defined
+      when: ctid is not defined and inventory_hostname not in groups['control_node']
 
     - name: Upgrade, or check
       ansible.builtin.import_tasks: tasks/apt_upgrade.yml

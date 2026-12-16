@@ -80,7 +80,7 @@ Two limits of the Updates count:
 
 ## Acting on pending updates
 
-For the containers and the inference nodes (**CT 100**):
+For the containers, CT 100 itself included, and the inference nodes (**CT 100**):
 
 ```sh
 cd /opt/corliss-ops/ansible
