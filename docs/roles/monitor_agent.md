@@ -13,6 +13,7 @@ monitor](../monitoring.md).
 - **Applied by:** [`monitor-agent.yml`](../../ansible/monitor-agent.yml) (`hosts: service_containers:control_node`), which [`provision.yml`](../../ansible/provision.yml) imports after the hub's play. `scn-config`'s **Monitoring Agents** runs it on its own. On the inference nodes, [`inference.yml`](../../ansible/inference.yml), as the last role of each node play, tagged `monitor_agent`; `node-config nonint apply-monitor-agent <node>…` runs that tag alone (below)
 - **Target:** CT 100 (in place), every service CT, and every inference node (as `ansible`, with sudo), over SSH. The Proxmox host gets the same agent from [`ansible/files/install-monitor-agent.sh`](../../ansible/files/install-monitor-agent.sh) (below)
 - **Intel Max nodes:** the [`intel_xpu`](intel_xpu.md) role, which runs just before this one, adds a drop-in to this unit for GPU usage and temperatures (`CAP_PERFMON`, `intel-gpu-tools`, `SYS_SENSORS`) and notifies this role's handlers, so the two share one restart; see [Intel Max 1100 nodes](../monitoring.md#intel-max-1100-nodes)
+- **Also restarted by:** [`apt-upgrade.yml`](../../ansible/apt-upgrade.yml), after an apply that upgraded something, so the updates count is fresh at once instead of at the next hourly check. It restarts only an agent whose unit is there
 - **Tracking:** [zai-ops#3](https://github.com/Z-Space-Society/zai-ops/issues/3), steps 3 and 6 of six
 
 ## Purpose
