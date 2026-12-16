@@ -102,8 +102,10 @@ run the node's vendor role (`inference.yml --limit <node> --check` first).
 
 The Proxmox host is upgraded by hand, with `apt update && apt full-upgrade`.
 
-The row's count updates on the agent's next hourly check, or straight away if
-you restart the agent on that machine (`systemctl restart beszel-agent`).
+After an apply that upgraded something, the playbook restarts that machine's
+agent, so its row shows the new count straight away. Otherwise the count
+updates on the agent's next hourly check, or when you restart the agent on that
+machine (`systemctl restart beszel-agent`).
 
 ## Alerts
 

@@ -15,6 +15,9 @@
 #   apt_pending           every Inst line apt would still run, as dist-upgrade
 #   apt_pending_pinned    those naming a guarded package
 #   apt_pending_other     the rest
+#
+# After an apply that upgraded something, it restarts the Beszel agent, so the
+# dashboard's Updates count is fresh at once rather than within the hour.
 
 # An Inst line is `Inst <name>[:<arch>] [<old>] (<new> …)`; _guarded_re
 # matches one that names a guarded package.
@@ -91,3 +94,19 @@
       vars:
         _pending: "{{ upgrade_simulated.stdout_lines | select('match', '^Inst ') | list }}"
         _pinned: "{{ (_pending | select('match', _guarded_re) | list) if _guarded else [] }}"
+
+    # Beszel's agent counts pending updates when it starts and then once an
+    # hour, so after an upgrade the dashboard would show the old count for up to
+    # an hour. Restarted only when something was upgraded, and only where the
+    # monitor_agent role installed it: a machine without an agent is left alone.
+    - name: Look for the monitoring agent
+      ansible.builtin.stat:
+        path: /etc/systemd/system/beszel-agent.service
+      register: monitor_agent_unit
+      when: upgrade_applied is changed
+
+    - name: Restart the monitoring agent, so Beszel shows the new count now
+      ansible.builtin.systemd_service:
+        name: beszel-agent
+        state: restarted
+      when: upgrade_applied is changed and monitor_agent_unit.stat.exists

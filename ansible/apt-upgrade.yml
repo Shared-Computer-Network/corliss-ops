@@ -39,6 +39,9 @@
 # node whose drivers are built, by hand and one at a time, since a reboot
 # stops its models (they are started by hand, too).
 #
+# After an apply that upgraded something, the machine's Beszel agent is
+# restarted, so the dashboard's Updates count is fresh at once.
+#
 # The Proxmox host is updated by hand: CT 100 has no SSH path to it (ADR-0008).
 
 # CT 100 is in this play, upgrading itself over its local connection while the
