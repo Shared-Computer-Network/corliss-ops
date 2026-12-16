@@ -202,8 +202,8 @@ itself from this repo.
    Step by step, including removing someone: the
    [operator's guide](docs/operators.md). Reference: [Admin access](docs/README.md#admin-access).
 
-8. Keep the Debian packages current on the service containers and the
-   inference nodes. Check first, then apply. The summaries give one line per
+8. Keep the Debian packages current on the containers (the service CTs and
+   CT 100 itself) and the inference nodes. Check first, then apply. The summaries give one line per
    machine. They name any package a role pins (Caddy, a node's GPU stack) when
    the archive has moved past the pin, and any node waiting on a reboot into a
    newer kernel.
