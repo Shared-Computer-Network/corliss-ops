@@ -17,6 +17,14 @@ Environment=XDG_CACHE_HOME={{ litellm_prisma_cache }}
 Environment=PRISMA_BINARY_CACHE_DIR={{ litellm_prisma_cache }}/prisma-python/binaries
 Environment=PRISMA_HIDE_UPDATE_MESSAGE=1
 Environment=PRISMA_OFFLINE_MODE=true
+# The postgres cluster is SQL_ASCII (every database on it), and psycopg returns
+# text from a SQL_ASCII server as bytes. From 1.105 LiteLLM reads
+# _prisma_migrations with psycopg at startup and compares those names with its
+# own (str) ones, so none match, all count as unknown, and the check crashes
+# with "cannot use a string pattern on a bytes-like object". UTF8 here makes
+# libpq report utf-8 so psycopg decodes to str. Prisma doesn't read it. Remove it
+# only once the cluster has been re-created as UTF8 (docs/gotchas.md).
+Environment=PGCLIENTENCODING=UTF8
 # Run the venv's console script directly (absolute path — no PATH reliance under
 # systemd). Config carries model routing; the port is pinned here. DATABASE_URL,
 # LITELLM_MASTER_KEY and STORE_MODEL_IN_DB come from the EnvironmentFile above.
