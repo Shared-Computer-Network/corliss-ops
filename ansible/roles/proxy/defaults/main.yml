@@ -51,7 +51,47 @@ caddy_acme_email: ""
 # completion lands back on the redirected path: a blind redirect catches that
 # completion request too and loops it through a fresh OAuth round-trip forever.
 caddy_proxy_hosts:
-  - { domain: "api.{{ cluster_domain }}", service: litellm, port: 4000 }
+  # LiteLLM. Only the OpenAI-compatible inference routes are public; the admin
+  # UI (/ui), the management API (/key, /user, /team, /model, ...), MCP and
+  # everything else answer only to litellm_admin_cidrs. The list is taken from
+  # LiteLLM's own `LiteLLMRoutes.openai_routes` (litellm/proxy/_types.py at
+  # v1.108.33), trimmed to what members' clients call. Left out on purpose even
+  # though LiteLLM files them as inference or public: /utils/* (transform_request
+  # read server secrets, CVE-2026-145673) and /config/yaml.
+  #
+  # Corliss, Ansible and zai-litellm-key reach litellm:4000 directly over vmbr1,
+  # never through here, so none of them depends on this list.
+  - domain: "api.{{ cluster_domain }}"
+    service: litellm
+    port: 4000
+    internal_cidrs: "{{ ['10.1.1.0/24'] + litellm_admin_cidrs }}"
+    public_paths:
+      - /health/liveliness
+      - /models
+      - /v1/models
+      - /chat/completions
+      - /v1/chat/completions
+      - /completions
+      - /v1/completions
+      - /embeddings
+      - /v1/embeddings
+      - /responses
+      - /responses/*
+      - /v1/responses
+      - /v1/responses/*
+      - /audio/transcriptions
+      - /v1/audio/transcriptions
+      - /audio/speech
+      - /v1/audio/speech
+      - /images/generations
+      - /v1/images/generations
+      - /images/edits
+      - /v1/images/edits
+      - /moderations
+      - /v1/moderations
+      - /rerank
+      - /v1/rerank
+      - /v2/rerank
   - { domain: "view.{{ cluster_domain }}", service: happyview, port: 3000 }
   # scn-chat, the SCN AI-assistant chat app. atproto OAuth sign-in (not
   # OIDC), so no redirects: the happyview shape. Internal :3000.
@@ -133,6 +173,12 @@ caddy_proxy_hosts:
       - "/api/collections/_superusers/*"
       - "/api/collections/pbc_3142635823/*"
       - "/api/beszel/create-user"
+
+# Networks besides vmbr1 that may reach LiteLLM's admin surface through the
+# edge (the api. route above), e.g. the LAN the admins sit on. Per-cluster
+# data, so it goes in inventory/local.yml, never here. Empty means vmbr1 only:
+# admins then reach /ui through an SSH tunnel.
+litellm_admin_cidrs: []
 
 # Where a request for a hostname with no route of its own goes: member handles.
 # A handle (jacob.<domain>) is a hostname, and an app resolving one without a

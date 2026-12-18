@@ -16,9 +16,16 @@
 # (1.89.7 to 1.103.7 is 128 to 185), and `prisma migrate deploy` has no down,
 # so run `zai-backup` first for a fresh pg_dumpall. Never 1.107.0: that release
 # was a supply-chain compromise.
+#
+# 1.108.33 (LTS) is the floor, not 1.108.0. The December 2026 advisories are
+# fixed only from 1.108.33 on this line: GHSA-6g5v-v6mm-qqfv (any virtual key
+# reads the proxy's credentials via a mixed-case Content-Type) and, earlier in
+# the line, GHSA-pr9m-xfj5-j534 (unauthenticated proxy_admin takeover, 1.108.21)
+# and GHSA-f67f-9557-458c / GHSA-4gmp-6c2c-jx7g (1.108.32). Crossing from 1.103.x
+# applies migrations; 1.108.32 to 1.108.33 adds none.
 # Releases: https://github.com/BerriAI/litellm/releases
 # Advisories: https://github.com/BerriAI/litellm/security/advisories
-litellm_version: "1.103.7"
+litellm_version: "1.108.33"
 
 # Prisma client (prisma-client-py). LiteLLM uses Prisma for its Postgres store but
 # `litellm[proxy]` does NOT pull it — prisma lives in the `extra_proxy` extra, and

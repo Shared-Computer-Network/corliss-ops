@@ -14,7 +14,10 @@ persisted in [`postgres`](postgres.md).
 A native LiteLLM proxy: a Python app (`litellm[proxy]`) run from a dedicated venv
 under systemd — **no Docker** (per the [prime directive](../../CLAUDE.md)). It is
 **internal-only** on `vmbr1`; the LAN reaches it through the
-[`proxy`](proxy.md) edge (`api.{{ cluster_domain }}` → `litellm:4000`). Its state
+[`proxy`](proxy.md) edge (`api.{{ cluster_domain }}` → `litellm:4000`). The edge publishes only the
+OpenAI-compatible inference routes (the `api.` route's `public_paths` in the
+proxy role); the admin UI at `/ui`, the management API, MCP and everything else
+answer only to vmbr1 and `litellm_admin_cidrs`, and are a `404` from outside. Its state
 (virtual keys, spend, runtime-added models) lives in Postgres, so the CT itself
 holds nothing unreproducible.
 
