@@ -109,7 +109,16 @@
 # written to them. /v1/ CORS also answers any https origin by name, beside
 # loopback (scn-notes#33). No proxy change. Rolling back to 0.8.1 is safe: it
 # ignores the new tables.
-scn_notes_version: "0.9.0"
+#
+# v0.10.0 adds the move_note, trash_note and delete_note MCP tools
+# (scn-notes#39): trash moves a note or folder to _TRASH/<its path> in its
+# workspace, an ordinary folder that syncs; delete removes the entry for good.
+# create_note and move_note refuse names holding * " \ / < > : | ? or a
+# control character, which Obsidian cannot write as a file name. Also patched
+# dependencies for security advisories (curve25519-dalek, serde_json, url).
+# No new settings, no schema change, no proxy change. Rolling back to 0.9.0 is
+# safe: the tools only edit folder documents.
+scn_notes_version: "0.10.0"
 
 # Below this much free disk under scn_notes_home, target/ is cleared before a
 # build, which is then a cold one. The CT has 16 GB; a full build tree is
