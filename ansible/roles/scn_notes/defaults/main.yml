@@ -119,10 +119,13 @@
 # No new settings, no schema change, no proxy change. Rolling back to 0.9.0 is
 # safe: the tools only edit folder documents.
 #
-# v0.10.1 builds on Rust 1.100.1 (was 1.98.0); no code or dependency change.
-# The first build after the bump fetches the new toolchain and is a cold one.
-# No new settings, no schema change, no proxy change. Rolling back to 0.10.0
-# is safe.
+# v0.10.1 builds on Rust 1.100.1 (was 1.98.0) and updates dependencies
+# (scn-notes#42). Outbound TLS (DID and handle lookups, the JWKS fetch, sqlx
+# to Postgres) moves from ring to aws-lc-rs and offers the post-quantum
+# X25519MLKEM768 key exchange first. aws-lc is a C library in the build, built
+# with the apt packages this role already installs, as the pds role builds it.
+# The first build fetches the new toolchain and is a cold one. No new
+# settings, no schema change, no proxy change. Rolling back to 0.10.0 is safe.
 scn_notes_version: "0.10.1"
 
 # Below this much free disk under scn_notes_home, target/ is cleared before a
