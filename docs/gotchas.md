@@ -262,6 +262,20 @@ Lessons on the **`litellm` CT floor embedder** (the always-on CPU embedding mode
   them. Noted so mediocre retrieval isn't re-debugged as a model fault. nomic's full
   8192 context also needs the unit's yarn rope flags (llama.cpp defaults to 2048).
 
+Lessons on the **postgres cluster's encoding**:
+
+- **The postgres cluster is `SQL_ASCII`, so psycopg hands LiteLLM bytes.** Every
+  database on the postgres CT has encoding `SQL_ASCII`, collation `C`: the cluster
+  was initialised without a UTF-8 locale. psycopg returns text from such a server
+  as `bytes`. From 1.105 the proxy reads `_prisma_migrations` with psycopg at
+  startup, so on the 1.103.7 to 1.108.33 upgrade (2026-12-18) every applied
+  migration looked unknown and startup died in `_warn_if_db_ahead_of_head` with
+  `TypeError: cannot use a string pattern on a bytes-like object`, in a restart
+  loop. The role's own `prisma migrate deploy` had already succeeded. The unit
+  sets `PGCLIENTENCODING=UTF8`, which makes psycopg decode to `str` and changes
+  nothing in the database. Any other psycopg/libpq client on this cluster will
+  hit the same thing. The real fix, re-creating the cluster as UTF8, is not done.
+
 Lessons on **LiteLLM virtual-key management** (`bin/zai-litellm-key` and
 Corliss's provisioner key):
 
