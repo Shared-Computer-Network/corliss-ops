@@ -118,7 +118,12 @@
 # dependencies for security advisories (curve25519-dalek, serde_json, url).
 # No new settings, no schema change, no proxy change. Rolling back to 0.9.0 is
 # safe: the tools only edit folder documents.
-scn_notes_version: "0.10.0"
+#
+# v0.10.1 builds on Rust 1.100.1 (was 1.98.0); no code or dependency change.
+# The first build after the bump fetches the new toolchain and is a cold one.
+# No new settings, no schema change, no proxy change. Rolling back to 0.10.0
+# is safe.
+scn_notes_version: "0.10.1"
 
 # Below this much free disk under scn_notes_home, target/ is cleared before a
 # build, which is then a cold one. The CT has 16 GB; a full build tree is
