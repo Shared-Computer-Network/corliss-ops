@@ -211,6 +211,10 @@
         path: "{{ nvidia_runfile_dir }}/{{ _stack.toolkit.runfile_url | basename }}"
         state: absent
 
+# CUDA 12.9's math header against glibc 2.41: patched, or no nvcc compile works.
+- name: Patch the toolkit for glibc
+  ansible.builtin.import_tasks: toolkit_header.yml
+
 - name: Verify the toolkit
   ansible.builtin.command: "{{ _stack.toolkit.path }}/bin/nvcc --version"
   register: nvidia_nvcc

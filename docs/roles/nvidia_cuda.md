@@ -59,6 +59,7 @@ change never does.
 | Verify the NVIDIA driver loaded, show the GPUs | `command: nvidia-smi` | Fails the run if the driver doesn't answer. |
 | Install the CUDA toolkit | `apt` (`present`) | `current`: `cuda-toolkit-13-5`, the newest 13.5 build on a fresh install, left alone after; `apt-upgrade.yml` moves it on. No reboot. |
 | Install the CUDA toolkit from NVIDIA's runfile | `get_url` (sha256), `command: sh <runfile> --silent --toolkit --toolkitpath=…`, `file: absent` | `pascal`: only when the toolkit's `version.json` doesn't already show `runfile_version`. Toolkit only: the runfile's own driver is never installed. |
+| Patch the toolkit's math header for glibc 2.41 | `command: getconf GNU_LIBC_VERSION`, `slurp`, `assert`, `copy` (`remote_src`), `replace`, `assert` | `pascal` (a runfile toolkit) on glibc 2.41 or newer, only where the header has the bug. CUDA 12.9's `crt/math_functions.h` declares `sinpi`, `sinpif`, `cospi`, `cospif` without `noexcept` and glibc 2.41 declares them `noexcept(true)`, so no nvcc compile works. Counts the four declarations, patched or not, and fails before changing anything if there aren't four. Keeps the original as `math_functions.h.orig`, adds `noexcept (true)`, then fails unless exactly four are patched. An already patched header is left alone. See Notes. |
 | Verify the toolkit | `command: <path>/bin/nvcc --version` | Shows the release in the run's output. |
 
 ### Handler
@@ -131,6 +132,22 @@ node-config nonint health orca     # driver sees the GPUs, toolkit release, stac
   alternatives point it at the newest toolkit installed, which is harmless
   here: the role and the instance scripts use the stack's path. Anything else
   on the node that uses `/usr/local/cuda` (SwarmUI on orca) moves with it.
+- **CUDA 12.9's math header is patched for glibc 2.41**
+  (`<toolkit>/targets/x86_64-linux/include/crt/math_functions.h`). Without it,
+  the `inference` build stops at CMake's CUDA compiler check ("exception
+  specification is incompatible with that of previous function cospi").
+  The edit is the one q02b got by hand, `sed -E
+  '/^extern/s/((sin|cos)pif?\((double|float) x\));/\1 noexcept (true);/'`, so
+  q02b shows no change. `math_functions.h.orig` is the header as the runfile
+  installed it: refreshed when an unpatched header is found (a reinstall at
+  the same path), never overwritten by a partly patched one. CUDA 13
+  (`current`) already declares these with the right specifiers, so it is never
+  touched. **glibc 2.42** also declares `rsqrt` and `rsqrtf` (C23), which CUDA
+  12.9 declares the same unguarded way. A 2.42 host would need those two
+  patched too, and the refuse step would not catch it, since it counts only
+  the four. They are left out because no supported NVIDIA OS has 2.42 (Debian
+  13 has 2.41). Add them, and make the count six, before a Pascal node moves
+  to a newer release.
 - The `contrib`/`non-free` edit assumes the classic `/etc/apt/sources.list`
   format. A deb822-only node would need that handled differently.
 - Secure Boot is a manual firmware step, like the Proxmox-side prerequisites
