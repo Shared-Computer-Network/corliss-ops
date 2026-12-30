@@ -1,0 +1,107 @@
+---
+# CUDA 12.x's crt/math_functions.h declares sinpi, sinpif, cospi and cospif
+# without an exception specification; glibc 2.41 declares the same functions
+# noexcept(true), so on Debian 13 any nvcc compile fails ("exception
+# specification is incompatible with that of previous function "cospi"").
+# The llama.cpp build in the inference role stops at CMake's CUDA compiler
+# check. CUDA 13 guards these declarations itself; a runfile toolkit (pascal)
+# is patched here, the same edit as by hand on q02b:
+#
+#   sed -i -E '/^extern/s/((sin|cos)pif?\((double|float) x\));/\1 noexcept (true);/'
+#
+# Only where the header has the bug and glibc is 2.41 or newer. Idempotent: a
+# patched header (q02b's included) is left as it is. The original is kept
+# beside it as math_functions.h.orig.
+#
+# glibc 2.42 also declares rsqrt and rsqrtf (C23), which CUDA 12.9 declares
+# the same way, so a 2.42 host would need them patched too. No supported
+# NVIDIA OS has 2.42 (Debian 13 is 2.41), so they are not; see
+# docs/roles/nvidia_cuda.md.
+
+- name: Patch the toolkit's math header for glibc 2.41
+  when: _stack.toolkit.runfile_url is defined
+  vars:
+    _header: "{{ _stack.toolkit.path }}/targets/x86_64-linux/include/crt/math_functions.h"
+    _unpatched_re: '(?m)^extern.*(?:sin|cos)pif?\((?:double|float) x\);'
+    _patched_re: '(?m)^extern.*(?:sin|cos)pif?\((?:double|float) x\) noexcept \(true\);'
+  block:
+    # Read-only, so it runs in --check too.
+    - name: Read the glibc version
+      ansible.builtin.command: getconf GNU_LIBC_VERSION
+      register: nvidia_glibc
+      changed_when: false
+      check_mode: false
+
+    - name: Note the glibc version
+      ansible.builtin.set_fact:
+        _glibc_version: "{{ nvidia_glibc.stdout | trim | regex_replace('^glibc ', '') }}"
+
+    - name: Read the toolkit's math header
+      ansible.builtin.slurp:
+        src: "{{ _header }}"
+      register: nvidia_math_header
+      when: _glibc_version is version('2.41', '>=')
+
+    - name: Count the header's sinpi and cospi declarations
+      ansible.builtin.set_fact:
+        _unpatched: "{{ _content | regex_findall(_unpatched_re) | length }}"
+        _patched: "{{ _content | regex_findall(_patched_re) | length }}"
+      vars:
+        _content: "{{ nvidia_math_header.content | default('') | b64decode }}"
+
+    # A header with the bug has the four declarations, patched or not. Any
+    # other count is a header this edit was not written for: change nothing.
+    - name: Refuse a header the patch doesn't expect
+      ansible.builtin.assert:
+        that: _unpatched | int + _patched | int == 4
+        fail_msg: >-
+          {{ _header }} has {{ _unpatched }} unpatched and {{ _patched }}
+          patched sinpi/cospi declarations, not 4. Nothing was changed. See
+          docs/roles/nvidia_cuda.md before going on.
+        quiet: true
+      when: _unpatched | int + _patched | int > 0
+
+    # An unpatched header is the original: a fresh install, or the runfile
+    # reinstalled at the same path, refreshes the backup. A partly patched
+    # one never overwrites it.
+    - name: Keep the original header
+      ansible.builtin.copy:
+        src: "{{ _header }}"
+        dest: "{{ _header }}.orig"
+        remote_src: true
+        force: "{{ _patched | int == 0 }}"
+        mode: preserve
+      when: _unpatched | int > 0
+
+    - name: Declare sinpi and cospi noexcept, as glibc does
+      ansible.builtin.replace:
+        path: "{{ _header }}"
+        regexp: '^(extern\b.*(?:sin|cos)pif?\((?:double|float) x\));'
+        replace: '\1 noexcept (true);'
+      when: _unpatched | int > 0
+
+    # --check changed nothing, so there is nothing to read back.
+    - name: Read the patched header
+      ansible.builtin.slurp:
+        src: "{{ _header }}"
+      register: nvidia_math_header_patched
+      when:
+        - _unpatched | int > 0
+        - not ansible_check_mode
+
+    - name: Require all four declarations patched
+      ansible.builtin.assert:
+        that:
+          - _content | regex_findall(_patched_re) | length == 4
+          - _content | regex_findall(_unpatched_re) | length == 0
+        fail_msg: >-
+          {{ _header }} should have 4 patched sinpi/cospi declarations and
+          has {{ _content | regex_findall(_patched_re) | length }}, with
+          {{ _content | regex_findall(_unpatched_re) | length }} unpatched.
+          The original is {{ _header }}.orig. See docs/roles/nvidia_cuda.md.
+        quiet: true
+      vars:
+        _content: "{{ nvidia_math_header_patched.content | b64decode }}"
+      when:
+        - _unpatched | int > 0
+        - not ansible_check_mode

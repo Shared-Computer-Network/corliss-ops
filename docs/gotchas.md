@@ -232,6 +232,19 @@ Hard-won lessons on the bare-metal **inference nodes** (Debian 13 + NVIDIA):
   needed `nvidia-cuda-toolkit-gcc` to bridge GCC 14, and installing it on a node
   with NVIDIA's packages would remove `cuda-drivers` and `nvidia-open`. The
   `nvidia_cuda` role now refuses any install whose simulation removes a package.
+- **CUDA 12.9 doesn't compile on glibc 2.41 as shipped.** On q02b (Debian 13,
+  `pascal`) the llama.cpp configure failed at CMake's CUDA compiler check:
+  `bits/mathcalls.h: error: exception specification is incompatible with that
+  of previous function "cospi"` (also `sinpi`, `cospif`, `sinpif`). The cause:
+  12.9's `crt/math_functions.h` declares them without `noexcept`, and glibc
+  2.41 declares them `noexcept(true)`. `nvidia_cuda` patches the header now
+  (`math_functions.h.orig` is the original). CUDA 13 is fixed upstream. glibc
+  2.42 adds `rsqrt`/`rsqrtf`, which would need the same patch; Debian 13
+  doesn't have it. **After such a failure, just run again:** CMake stops at
+  compiler identification before it records a compiler, so the leftover
+  `build-sm*-cu*` directory holds nothing stale. A rerun of the `inference`
+  role (the install is still missing) detects the compiler again, and there is
+  no need to delete the directory.
 - **Installing a newer `cuda-toolkit-X-Y` moves `/usr/local/cuda`.** It is an
   alternative in auto mode, so the newest toolkit wins. Builds and scripts here
   name the toolkit's own path; anything hand-built that uses `/usr/local/cuda`
